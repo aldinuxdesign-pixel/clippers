@@ -228,7 +228,7 @@ async function refreshJobs(){
     <a class="job" href="#/job/${j.id}">
       <div class="t">${esc(j.title || j.label)}</div>
       <div class="m"><span class="chip ${j.status}">${STATUS[j.status]||j.status}</span>
-        <span>${j.status==="done" ? (j.n_clips+" klip") : esc(j.status==="failed" ? (j.error||"") : j.stage_label||"")}</span>
+        <span>${j.status==="done" ? (j.n_clips+" klip") : esc(j.status==="failed" ? friendlyError(j.error) : j.stage_label||"")}</span>
         <span style="margin-left:auto">${ago(j.created)}</span></div>
       ${["running","queued"].includes(j.status)?`<div class="bar"><b style="width:${j.progress||0}%"></b></div>`:""}
     </a>`).join("");
@@ -248,6 +248,19 @@ async function jobView(id){
   await tick(); timer = setInterval(tick, 1500);
 }
 
+function friendlyError(e){
+  e = String(e||"gagal").replace(/^error:\s*/,"");
+  if (/not a bot|Sign in to confirm/i.test(e))
+    return "YouTube meminta login (cek \"bukan bot\"). Buka Pengaturan lanjutan → \"Login YouTube dari browser\", pilih browser tempat kamu sudah login YouTube, lalu coba lagi. Kalau masih gagal, unduh videonya lalu pakai Upload video.";
+  if (/Video unavailable|Private video|members-only/i.test(e))
+    return "Video tidak bisa diakses (dihapus, privat, atau khusus member).";
+  if (/no speech|no captions/i.test(e))
+    return "Tidak ada ucapan atau caption yang bisa ditranskrip di video ini.";
+  if (/API key was rejected/i.test(e))
+    return "API key Claude ditolak. Periksa ANTHROPIC_API_KEY, atau matikan Claude AI di Pengaturan lanjutan.";
+  return e;
+}
+
 function renderRunning(j){
   const st=j.stage||0, active=["running","queued"].includes(j.status);
   const logEl=$("#log"); const atBottom = !logEl || logEl.scrollTop+logEl.clientHeight >= logEl.scrollHeight-20;
@@ -256,7 +269,7 @@ function renderRunning(j){
       <div class="toolbar"><h1 style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.label)}</h1>
         <span class="chip ${j.status}">${STATUS[j.status]}</span>
         ${active?`<button class="btn ghost danger" id="cancel">Batalkan</button>`:`<button class="btn ghost danger" id="del">Hapus</button>`}</div>
-      <p class="sub" style="margin:6px 0 0">${esc(j.status==="failed" ? "Gagal: "+(j.error||"") : j.stage_label||"")}</p>
+      <p class="sub" style="margin:6px 0 0">${esc(j.status==="failed" ? "Gagal: "+friendlyError(j.error) : j.stage_label||"")}</p>
       <div class="bar" style="height:10px"><b style="width:${j.status==="failed"?100:(j.progress||0)}%;${j.status==="failed"?"background:var(--bad)":""}"></b></div>
       <div class="steps">${STEPS.map((s,i)=>`<div class="step ${st>i+1?"done":st===i+1?"on":""}"><b>${i+1}</b>${s}</div>`).join("")}</div>
       <details ${j.status==="failed"?"open":""} style="margin-top:14px"><summary class="mut" style="cursor:pointer">Log proses</summary>
