@@ -1,0 +1,5 @@
+portal_data/
+output/
+.venv/
+__pycache__/
+dist/

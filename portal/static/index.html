@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>autoclip</title>
+<style>
+:root{
+  --bg:#0d0f13; --panel:#151820; --panel2:#1b1f29; --line:#262b37; --text:#e8ecf2;
+  --mute:#8c95a6; --acc:#ffd60a; --acc-ink:#1a1500; --ok:#3ddc84; --bad:#ff5d5d; --info:#5aa9ff;
+  --r:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 Inter,system-ui,-apple-system,Segoe UI,sans-serif}
+a{color:var(--acc)}
+button,input,select,textarea{font:inherit;color:inherit}
+header{display:flex;align-items:center;gap:16px;padding:14px 28px;border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(13,15,19,.92);backdrop-filter:blur(8px);z-index:5}
+.logo{font-weight:900;font-size:20px;letter-spacing:-.02em;text-decoration:none;color:var(--text);display:flex;align-items:center;gap:8px}
+.logo i{display:inline-block;width:22px;height:30px;border-radius:5px;background:var(--acc);position:relative}
+.logo i:after{content:"";position:absolute;left:8px;top:9px;border-left:8px solid var(--acc-ink);border-top:6px solid transparent;border-bottom:6px solid transparent}
+.pills{display:flex;gap:6px;margin-left:auto;flex-wrap:wrap}
+.pill{font-size:12px;padding:3px 9px;border-radius:99px;background:var(--panel2);border:1px solid var(--line);color:var(--mute)}
+.pill.ok:before{content:"● ";color:var(--ok)} .pill.no:before{content:"● ";color:var(--bad)}
+main{max-width:1320px;margin:0 auto;padding:24px 28px 60px}
+.grid2{display:grid;grid-template-columns:minmax(340px,440px) 1fr;gap:24px;align-items:start}
+@media (max-width:900px){.grid2{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:20px}
+.sticky{position:sticky;top:76px}
+h1{font-size:22px;margin:0 0 4px;letter-spacing:-.01em}
+h2{font-size:17px;margin:0 0 14px}
+.sub{color:var(--mute);margin:0 0 18px;font-size:14px}
+label.f{display:block;font-size:13px;color:var(--mute);margin:14px 0 6px}
+input[type=text],input[type=number],select{width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;outline:none}
+input:focus,select:focus{border-color:var(--acc)}
+.row{display:flex;gap:10px} .row>*{flex:1}
+.tabs,.seg{display:flex;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:3px;gap:3px}
+.tabs button,.seg button{flex:1;border:0;background:none;padding:7px 6px;border-radius:8px;cursor:pointer;color:var(--mute);font-size:13px;font-weight:600}
+.tabs button.on,.seg button.on{background:var(--acc);color:var(--acc-ink)}
+.drop{margin-top:10px;border:1.5px dashed var(--line);border-radius:12px;padding:22px;text-align:center;color:var(--mute);cursor:pointer;font-size:14px}
+.drop.over,.drop:hover{border-color:var(--acc);color:var(--text)}
+.toggles{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tg{display:flex;align-items:center;gap:8px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;cursor:pointer;font-size:13px;user-select:none}
+.tg input{accent-color:var(--acc);width:16px;height:16px}
+details.adv{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+details.adv summary{cursor:pointer;color:var(--mute);font-size:13px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:11px;padding:12px 16px;font-weight:800;cursor:pointer;text-decoration:none}
+.btn.main{width:100%;margin-top:18px;background:var(--acc);color:var(--acc-ink);font-size:16px}
+.btn.main:disabled{opacity:.5;cursor:wait}
+.btn.ghost{background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:8px 12px;font-weight:600;font-size:13px}
+.btn.danger{color:var(--bad)}
+.note{font-size:12px;color:var(--mute);margin-top:10px}
+.err{color:var(--bad);font-size:13px;margin-top:10px;min-height:1em}
+.color{display:flex;gap:8px;align-items:center}
+.color input[type=color]{width:42px;height:38px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);padding:3px}
+.jobs{display:flex;flex-direction:column;gap:10px}
+.job{display:block;text-decoration:none;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.job:hover{border-color:#3a4252}
+.job .t{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.job .m{display:flex;gap:10px;align-items:center;color:var(--mute);font-size:13px;margin-top:4px}
+.chip{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;padding:2px 8px;border-radius:6px;background:var(--panel2)}
+.chip.done{background:#163a26;color:var(--ok)} .chip.failed{background:#3a1717;color:var(--bad)}
+.chip.running{background:#3a3210;color:var(--acc)} .chip.queued,.chip.cancelled{color:var(--mute)}
+.bar{height:6px;background:var(--panel2);border-radius:9px;overflow:hidden;margin-top:10px}
+.bar b{display:block;height:100%;background:var(--acc);border-radius:9px;transition:width .6s}
+.empty{color:var(--mute);text-align:center;padding:40px 10px;border:1px dashed var(--line);border-radius:12px}
+.steps{display:flex;gap:6px;margin:16px 0 4px;flex-wrap:wrap}
+.step{flex:1;min-width:110px;font-size:12px;color:var(--mute);padding:8px 10px;border-radius:10px;background:var(--panel2);border:1px solid var(--line)}
+.step.on{border-color:var(--acc);color:var(--text)} .step.done{color:var(--ok)}
+.step b{display:block;font-size:11px;opacity:.7}
+pre.log{background:#090b0e;border:1px solid var(--line);border-radius:10px;padding:12px;max-height:260px;overflow:auto;font:12px/1.45 ui-monospace,Menlo,monospace;color:#aab3c2;white-space:pre-wrap}
+.banner{padding:12px 16px;border-radius:12px;margin:18px 0;font-size:14px}
+.banner.bad{background:#2c1515;border:1px solid #7a2a2a} .banner.ok{background:#13291c;border:1px solid #2b6b45} .banner.info{background:#152132;border:1px solid #2d4f7a}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.clips{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:18px;margin-top:18px}
+.clip{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;display:flex;flex-direction:column}
+.clip video{width:100%;aspect-ratio:9/16;background:#000;display:block}
+.clip .b{padding:12px 14px 14px;display:flex;flex-direction:column;gap:6px;flex:1}
+.score{background:var(--acc);color:var(--acc-ink);font-weight:900;border-radius:7px;padding:0 7px;font-size:13px}
+.clip h3{margin:0;font-size:15px;line-height:1.35}
+.mut{color:var(--mute);font-size:12.5px;margin:0}
+.tags{color:var(--info);font-size:12.5px}
+.post{position:relative}
+.post textarea{width:100%;min-height:84px;background:#0d0f13;border:1px solid var(--line);border-radius:9px;padding:8px;font-size:12px;color:#c7cfdb;resize:vertical}
+.cl-actions{display:flex;gap:6px;margin-top:auto;padding-top:6px}
+.cl-actions .btn{flex:1}
+.back{color:var(--mute);text-decoration:none;font-size:14px}
+.toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--acc);color:var(--acc-ink);font-weight:800;padding:9px 16px;border-radius:10px;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast.on{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <a class="logo" href="#/"><i></i>autoclip</a>
+  <div class="pills" id="pills"></div>
+</header>
+<main id="app"></main>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (s, el=document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = s => { s=Math.max(0,Math.round(s)); const h=Math.floor(s/3600), m=Math.floor(s%3600/60), x=s%60;
+  return (h? h+":"+String(m).padStart(2,"0") : m)+":"+String(x).padStart(2,"0"); };
+const ago = t => { const d=(Date.now()/1000-t); if(d<60) return "baru saja"; if(d<3600) return Math.floor(d/60)+" menit lalu";
+  if(d<86400) return Math.floor(d/3600)+" jam lalu"; return new Date(t*1000).toLocaleDateString("id-ID"); };
+const STATUS = {queued:"antri", running:"proses", done:"selesai", failed:"gagal", cancelled:"batal"};
+const LAYOUTS = [["auto","Otomatis"],["face","Ikuti wajah"],["blur","Latar blur"],["center","Tengah"]];
+const STYLES = [["bold","Tebal"],["clean","Bersih"],["minimal","Minimal"]];
+const STEPS = ["Unduh","Transkrip","Pilih momen","Cek hak cipta","Render"];
+let timer = null, status = {};
+
+function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.add("on"); setTimeout(()=>t.classList.remove("on"),1600); }
+async function api(path, opts){ const r = await fetch(path, opts); const j = await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(j.error || ("HTTP "+r.status)); return j; }
+
+async function loadStatus(){
+  try{ status = await api("/api/status"); }catch{ return; }
+  const p = [["FFmpeg",status.ffmpeg],["yt-dlp",status.ytdlp],["Whisper",status.whisper],["Face tracking",status.opencv],
+             ["Claude AI",status.claude && status.anthropic]];
+  $("#pills").innerHTML = p.map(([n,ok])=>`<span class="pill ${ok?"ok":"no"}" title="${ok?"Siap":"Belum tersedia"}">${n}</span>`).join("");
+}
+
+/* ---------------- home: form + jobs ---------------- */
+const form = { mode:"url", file:null, layout:"auto", style:"bold" };
+
+function homeView(){
+  clearInterval(timer);
+  $("#app").innerHTML = `
+  <div class="grid2">
+    <section class="card sticky">
+      <h1>Buat klip baru</h1>
+      <p class="sub">Tempel link YouTube atau upload video. AI memilih 10–15 momen terbaik lalu merendernya jadi klip vertikal lengkap dengan caption.</p>
+      <div class="tabs" id="tabs"><button data-m="url" class="on">Link YouTube</button><button data-m="file">Upload video</button></div>
+      <div id="src-url"><input type="text" id="url" placeholder="https://www.youtube.com/watch?v=..." style="margin-top:10px"></div>
+      <div id="src-file" hidden><div class="drop" id="drop">Seret video ke sini, atau klik untuk memilih<input type="file" id="file" accept="video/*" hidden></div></div>
+
+      <div class="row">
+        <div><label class="f">Bahasa video</label>
+          <select id="lang"><option value="">Deteksi otomatis</option><option value="id">Indonesia</option><option value="en">Inggris</option>
+          <option value="ms">Melayu</option><option value="jv">Jawa</option><option value="su">Sunda</option><option value="ar">Arab</option><option value="ja">Jepang</option><option value="ko">Korea</option></select></div>
+      </div>
+      <div class="row">
+        <div><label class="f">Jumlah klip (min–maks)</label><div class="row"><input type="number" id="min_clips" value="10" min="1" max="30"><input type="number" id="max_clips" value="15" min="1" max="30"></div></div>
+        <div><label class="f">Durasi detik (min–maks)</label><div class="row"><input type="number" id="min_len" value="20" min="5" max="180"><input type="number" id="max_len" value="60" min="10" max="300"></div></div>
+      </div>
+      <label class="f">Tata letak vertikal</label>
+      <div class="seg" id="layout">${LAYOUTS.map(([v,n])=>`<button data-v="${v}" class="${v==="auto"?"on":""}">${n}</button>`).join("")}</div>
+      <div class="row">
+        <div><label class="f">Gaya caption</label><div class="seg" id="style">${STYLES.map(([v,n])=>`<button data-v="${v}" class="${v==="bold"?"on":""}">${n}</button>`).join("")}</div></div>
+        <div style="flex:0 0 auto"><label class="f">Warna sorot</label><div class="color"><input type="color" id="highlight" value="#ffd60a"></div></div>
+      </div>
+      <label class="f">Efek</label>
+      <div class="toggles">
+        <label class="tg"><input type="checkbox" id="e_hook" checked>Judul hook</label>
+        <label class="tg"><input type="checkbox" id="e_zoom" checked>Zoom punch-in</label>
+        <label class="tg"><input type="checkbox" id="e_progress" checked>Progress bar</label>
+        <label class="tg"><input type="checkbox" id="e_credit" checked>Kredit sumber</label>
+        <label class="tg"><input type="checkbox" id="e_upper" checked>Huruf kapital</label>
+        <label class="tg"><input type="checkbox" id="e_captions" checked>Caption</label>
+      </div>
+      <details class="adv"><summary>Pengaturan lanjutan</summary>
+        <label class="tg" style="margin-top:10px"><input type="checkbox" id="use_ai" checked>Pilih momen dengan Claude AI <span class="mut" id="ai_note"></span></label>
+        <label class="f">Bahasa judul & hashtag</label><input type="text" id="out_lang" placeholder="sama dengan video (contoh: Indonesian)">
+        <div class="row">
+          <div><label class="f">Transkripsi</label><select id="transcriber"><option value="auto">Otomatis</option><option value="whisper">Whisper (akurat)</option><option value="captions">Caption YouTube (cepat)</option></select></div>
+          <div><label class="f">Model Whisper</label><select id="whisper_model"><option>tiny</option><option>base</option><option selected>small</option><option>medium</option><option>large-v3</option></select></div>
+        </div>
+        <label class="f">Login YouTube dari browser (jika diminta "bukan bot")</label>
+        <select id="cookies"><option value="">Tidak</option><option>chrome</option><option>firefox</option><option>edge</option><option>safari</option><option>brave</option></select>
+      </details>
+      <button class="btn main" id="go">Buat klip</button>
+      <div class="err" id="err"></div>
+      <p class="note">Pakai hanya video milikmu, berlisensi Creative Commons, atau yang kreatornya sudah memberi izin. Tool ini mencantumkan kredit sumber dan tidak menyembunyikan klip dari sistem hak cipta.</p>
+    </section>
+    <section>
+      <h2>Proyek</h2>
+      <div class="jobs" id="jobs"><div class="empty">Memuat…</div></div>
+    </section>
+  </div>`;
+  bindForm();
+  refreshJobs();
+  timer = setInterval(refreshJobs, 2500);
+}
+
+function bindForm(){
+  $("#tabs").onclick = e => { const m=e.target.dataset.m; if(!m) return; form.mode=m;
+    [...$("#tabs").children].forEach(b=>b.classList.toggle("on", b.dataset.m===m));
+    $("#src-url").hidden = m!=="url"; $("#src-file").hidden = m!=="file"; };
+  for (const id of ["layout","style"]) $("#"+id).onclick = e => { const v=e.target.dataset.v; if(!v) return; form[id]=v;
+    [...$("#"+id).children].forEach(b=>b.classList.toggle("on", b.dataset.v===v)); };
+  const drop=$("#drop"), fi=$("#file");
+  drop.onclick = () => fi.click();
+  fi.onchange = () => setFile(fi.files[0]);
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+  drop.ondragleave = () => drop.classList.remove("over");
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); setFile(e.dataTransfer.files[0]); };
+  if(!(status.claude && status.anthropic)){ $("#use_ai").checked=false; $("#ai_note").textContent="(belum login: pakai penilai bawaan)"; }
+  $("#go").onclick = submit;
+}
+function setFile(f){ if(!f) return; form.file=f; $("#drop").firstChild.textContent = "📼 "+f.name+" ("+(f.size/1e6).toFixed(1)+" MB)"; }
+
+async function submit(){
+  $("#err").textContent="";
+  const opts = {
+    lang:$("#lang").value, min_clips:+$("#min_clips").value, max_clips:+$("#max_clips").value,
+    min_len:+$("#min_len").value, max_len:+$("#max_len").value, layout:form.layout, style:form.style,
+    highlight:$("#highlight").value, no_hook:!$("#e_hook").checked, no_zoom:!$("#e_zoom").checked,
+    no_progress:!$("#e_progress").checked, no_credit:!$("#e_credit").checked, no_uppercase:!$("#e_upper").checked,
+    no_captions:!$("#e_captions").checked, no_ai:!$("#use_ai").checked, out_lang:$("#out_lang").value.trim(),
+    transcriber:$("#transcriber").value, whisper_model:$("#whisper_model").value, cookies_from_browser:$("#cookies").value,
+  };
+  if(opts.min_clips>opts.max_clips){ $("#err").textContent="Jumlah minimal tidak boleh lebih dari maksimal."; return; }
+  if(opts.min_len>=opts.max_len){ $("#err").textContent="Durasi minimal harus lebih kecil dari maksimal."; return; }
+  const fd = new FormData();
+  if(form.mode==="url"){ const u=$("#url").value.trim(); if(!/^https?:\/\//.test(u)){ $("#err").textContent="Tempel link YouTube yang valid."; return; } fd.append("url",u); }
+  else { if(!form.file){ $("#err").textContent="Pilih file video dulu."; return; } fd.append("file",form.file); }
+  fd.append("options", JSON.stringify(opts));
+  const b=$("#go"); b.disabled=true; b.textContent = form.mode==="file" ? "Mengupload…" : "Memulai…";
+  try{ const j = await api("/api/jobs",{method:"POST",body:fd}); location.hash="#/job/"+j.id; }
+  catch(e){ $("#err").textContent=e.message; b.disabled=false; b.textContent="Buat klip"; }
+}
+
+async function refreshJobs(){
+  let jobs; try{ jobs = await api("/api/jobs"); }catch{ return; }
+  const el=$("#jobs"); if(!el) return;
+  if(!jobs.length){ el.innerHTML=`<div class="empty">Belum ada proyek. Mulai dari form di sebelah kiri.</div>`; return; }
+  el.innerHTML = jobs.map(j=>`
+    <a class="job" href="#/job/${j.id}">
+      <div class="t">${esc(j.title || j.label)}</div>
+      <div class="m"><span class="chip ${j.status}">${STATUS[j.status]||j.status}</span>
+        <span>${j.status==="done" ? (j.n_clips+" klip") : esc(j.status==="failed" ? (j.error||"") : j.stage_label||"")}</span>
+        <span style="margin-left:auto">${ago(j.created)}</span></div>
+      ${["running","queued"].includes(j.status)?`<div class="bar"><b style="width:${j.progress||0}%"></b></div>`:""}
+    </a>`).join("");
+}
+
+/* ---------------- job detail ---------------- */
+async function jobView(id){
+  clearInterval(timer);
+  $("#app").innerHTML = `<a class="back" href="#/">← Semua proyek</a><div id="job" style="margin-top:12px"><div class="empty">Memuat…</div></div>`;
+  let shownDone = false;
+  const tick = async () => {
+    let j; try{ j = await api("/api/jobs/"+id); }catch(e){ $("#job").innerHTML=`<div class="empty">${esc(e.message)}</div>`; clearInterval(timer); return; }
+    if(j.status==="done"){ if(!shownDone){ renderDone(j); shownDone=true; } clearInterval(timer); return; }
+    renderRunning(j);
+    if(!["running","queued"].includes(j.status)) clearInterval(timer);
+  };
+  await tick(); timer = setInterval(tick, 1500);
+}
+
+function renderRunning(j){
+  const st=j.stage||0, active=["running","queued"].includes(j.status);
+  const logEl=$("#log"); const atBottom = !logEl || logEl.scrollTop+logEl.clientHeight >= logEl.scrollHeight-20;
+  $("#job").innerHTML = `
+    <div class="card">
+      <div class="toolbar"><h1 style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.label)}</h1>
+        <span class="chip ${j.status}">${STATUS[j.status]}</span>
+        ${active?`<button class="btn ghost danger" id="cancel">Batalkan</button>`:`<button class="btn ghost danger" id="del">Hapus</button>`}</div>
+      <p class="sub" style="margin:6px 0 0">${esc(j.status==="failed" ? "Gagal: "+(j.error||"") : j.stage_label||"")}</p>
+      <div class="bar" style="height:10px"><b style="width:${j.status==="failed"?100:(j.progress||0)}%;${j.status==="failed"?"background:var(--bad)":""}"></b></div>
+      <div class="steps">${STEPS.map((s,i)=>`<div class="step ${st>i+1?"done":st===i+1?"on":""}"><b>${i+1}</b>${s}</div>`).join("")}</div>
+      <details ${j.status==="failed"?"open":""} style="margin-top:14px"><summary class="mut" style="cursor:pointer">Log proses</summary>
+        <pre class="log" id="log">${esc((j.log||[]).join("\n"))}</pre></details>
+    </div>`;
+  const l=$("#log"); if(l && atBottom) l.scrollTop=l.scrollHeight;
+  const c=$("#cancel"); if(c) c.onclick = async()=>{ await api(`/api/jobs/${j.id}/cancel`,{method:"POST"}); toast("Dibatalkan"); };
+  const d=$("#del"); if(d) d.onclick = delJob(j.id);
+}
+const delJob = id => async () => { if(!confirm("Hapus proyek ini beserta klipnya?")) return;
+  await api("/api/jobs/"+id,{method:"DELETE"}); location.hash="#/"; };
+
+const RIGHTS_ID = {
+  unverified:["Izin BELUM terverifikasi","Lisensi standar YouTube: kreator memegang semua hak. Memposting klip ini bisa kena klaim Content ID, demonetisasi, atau copyright strike, kecuali kamu punya izin kreator (mis. program clipper) atau penggunaanmu benar-benar ulasan/komentar yang menyebut sumber. Tambahkan channel ke permissions.json setelah dapat izin."],
+  "cc-by":["Creative Commons (CC BY)","Pengunggah mengizinkan pemakaian ulang dengan kredit. Kredit sudah dipasang di setiap klip dan deskripsi."],
+  permitted:["Izin tercatat",null],
+  local:["File milikmu","File lokal: pastikan kamu pemiliknya atau sudah punya izin."]};
+const reasonID = r => r.startsWith("Auto-scored") ? "Dinilai otomatis: data replay, volume, tempo bicara, kata pemicu" : r;
+
+function renderDone(j){
+  const d=j.result_data, src=d.source;
+  const tr=RIGHTS_ID[d.rights.status]||[d.rights.label,d.rights.detail];
+  const r={...d.rights, label:tr[0], detail: tr[1] ?? d.rights.detail};
+  const cls={unverified:"bad","cc-by":"ok",permitted:"ok",local:"info"}[r.status]||"info";
+  $("#job").innerHTML = `
+    <div class="toolbar"><div style="flex:1;min-width:0">
+      <h1>${d.clips.length} klip dari “${esc(src.title)}”</h1>
+      <p class="sub" style="margin:0">${[esc(src.channel), fmt(src.duration), src.url?`<a href="${esc(src.url)}" target="_blank" rel="noopener">sumber</a>`:""].filter(Boolean).join(" · ")}</p></div>
+      <a class="btn ghost" href="/api/jobs/${j.id}/zip">⬇ Unduh semua (ZIP)</a>
+      <button class="btn ghost danger" id="del">Hapus</button></div>
+    <div class="banner ${cls}"><b>Hak cipta: ${esc(r.label)}.</b> ${esc(r.detail)}</div>
+    <div class="clips">${d.clips.map((c,i)=>`
+      <article class="clip">
+        <video src="${esc(c.url)}#t=1" controls preload="metadata" playsinline></video>
+        <div class="b">
+          <div class="toolbar"><span class="score">${c.score}</span><span class="mut">#${i+1} · ${fmt(c.start)}–${fmt(c.end)} · ${Math.round(c.duration)} dtk</span></div>
+          <h3>${esc(c.title)}</h3>
+          <p class="mut">${esc(reasonID(c.reason))}</p>
+          ${c.hashtags.length?`<div class="tags">${esc(c.hashtags.join(" "))}</div>`:""}
+          <div class="post"><textarea readonly>${esc(c.post_text)}</textarea></div>
+          <div class="cl-actions">
+            <button class="btn ghost" data-copy="${i}">Salin teks</button>
+            <a class="btn ghost" href="${esc(c.url)}" download>MP4</a>
+            <a class="btn ghost" href="${esc(c.srt_url)}" download>SRT</a>
+          </div>
+        </div>
+      </article>`).join("")}</div>`;
+  $("#job").onclick = async e => { const i=e.target.dataset.copy; if(i===undefined) return;
+    await navigator.clipboard.writeText(d.clips[i].post_text).catch(()=>{}); toast("Teks disalin"); };
+  $("#del").onclick = delJob(j.id);
+}
+
+/* ---------------- router ---------------- */
+function route(){ const m = location.hash.match(/^#\/job\/([a-f0-9]{12})/); m ? jobView(m[1]) : homeView(); }
+window.onhashchange = route;
+loadStatus().then(route);
+setInterval(loadStatus, 15000);
+</script>
+</body>
+</html>

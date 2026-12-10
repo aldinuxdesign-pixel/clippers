@@ -1,0 +1,133 @@
+"""Get the video: download from YouTube with yt-dlp, or use a local file."""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .common import die, log, run
+
+
+@dataclass
+class Source:
+    video: Path
+    title: str
+    channel: str = ""
+    channel_id: str = ""
+    url: str = ""
+    video_id: str = ""
+    duration: float = 0.0
+    license: str = ""
+    heatmap: list = field(default_factory=list)   # YouTube "Most replayed" data
+    captions: Path | None = None                   # .vtt from YouTube, if any
+    is_local: bool = False
+    width: int = 0
+    height: int = 0
+    has_audio: bool = True
+
+
+def is_url(s: str) -> bool:
+    return bool(re.match(r"^https?://", s))
+
+
+def probe(path: Path) -> tuple[float, int, int, bool]:
+    out = run(["ffprobe", "-v", "error",
+               "-show_entries", "stream=codec_type,width,height:format=duration",
+               "-of", "json", str(path)])
+    d = json.loads(out)
+    streams = d.get("streams") or []
+    v = next((s for s in streams if s.get("codec_type") == "video"), {})
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    return (float(d["format"]["duration"]), int(v.get("width", 0)), int(v.get("height", 0)),
+            has_audio)
+
+
+def video_id_from_url(url: str) -> str | None:
+    m = re.search(r"(?:v=|youtu\.be/|shorts/|live/|embed/)([\w-]{11})", url)
+    return m.group(1) if m else None
+
+
+def load_source(src: str, cache_root: Path, args) -> Source:
+    if not is_url(src):
+        p = Path(src)
+        if not p.exists():
+            die(f"no such file: {src}")
+        dur, w, h, aud = probe(p)
+        captions = None
+        for ext in (".vtt", ".srt"):
+            if p.with_suffix(ext).exists():
+                captions = p.with_suffix(ext)
+        return Source(video=p, title=p.stem, duration=dur, is_local=True,
+                      width=w, height=h, captions=captions, has_audio=aud)
+    return _download(src, cache_root, args)
+
+
+def _ydl_auth(opts: dict, args) -> None:
+    if getattr(args, "cookies_from_browser", None):
+        opts["cookiesfrombrowser"] = (args.cookies_from_browser,)
+    if getattr(args, "cookies", None):
+        opts["cookiefile"] = args.cookies
+
+
+def _download(url: str, cache_root: Path, args) -> Source:
+    try:
+        import yt_dlp
+    except ImportError:
+        die("yt-dlp is not installed. Run: pip install -U yt-dlp")
+
+    vid = video_id_from_url(url) or re.sub(r"\W+", "_", url)[-40:]
+    work = cache_root / vid
+    work.mkdir(parents=True, exist_ok=True)
+    info_path = work / "info.json"
+    videos = sorted(work.glob("video.*"))
+    videos = [v for v in videos if v.suffix in (".mp4", ".mkv", ".webm")]
+
+    if info_path.exists() and videos:
+        log(f"Using cached download in {work}")
+        info = json.loads(info_path.read_text())
+    else:
+        h = args.max_height
+        langs = [args.lang, f"{args.lang}-orig"] if args.lang else ["id", "en", ".*-orig"]
+        opts = {
+            "quiet": True, "no_warnings": True, "noplaylist": True,
+            "format": f"bv*[height<={h}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<={h}]+ba/b[height<={h}]/b",
+            "merge_output_format": "mp4",
+            "outtmpl": str(work / "video.%(ext)s"),
+            "writesubtitles": True, "writeautomaticsub": True,
+            "subtitleslangs": langs, "subtitlesformat": "vtt",
+            "noprogress": False,
+        }
+        _ydl_auth(opts, args)
+        log(f"Downloading video (up to {h}p)...")
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            try:
+                info = ydl.extract_info(url, download=True)
+            except yt_dlp.utils.DownloadError as e:
+                msg = str(e)
+                hint = ""
+                if "not a bot" in msg or "Sign in" in msg:
+                    hint = ("\nYouTube wants a signed-in browser. Add "
+                            "--cookies-from-browser chrome (or firefox/edge/safari).")
+                die(msg.split("ERROR: ", 1)[-1].split(" Use --cookies")[0] + hint)
+            info = ydl.sanitize_info(info)
+        info_path.write_text(json.dumps(info))
+        videos = [v for v in sorted(work.glob("video.*")) if v.suffix in (".mp4", ".mkv", ".webm")]
+        if not videos:
+            die("download finished but no video file was found")
+
+    video = videos[0]
+    subs = sorted(work.glob("video.*.vtt"))
+    # prefer the requested language, then manual subs, then anything
+    pick = None
+    if subs:
+        if args.lang:
+            pick = next((s for s in subs if f".{args.lang}." in s.name), None)
+        pick = pick or subs[0]
+    dur, w, h, aud = probe(video)
+    return Source(
+        video=video, title=info.get("title") or vid, channel=info.get("channel") or
+        info.get("uploader") or "", channel_id=info.get("channel_id") or "",
+        url=info.get("webpage_url") or url, video_id=info.get("id") or vid,
+        duration=float(info.get("duration") or dur), license=info.get("license") or "",
+        heatmap=info.get("heatmap") or [], captions=pick, width=w, height=h, has_audio=aud)
