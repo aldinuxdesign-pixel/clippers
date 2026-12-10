@@ -1,0 +1,3 @@
+# GPU NVIDIA (opsional): library CUDA 12 untuk Whisper di GPU.
+# ctranslate2 sudah membawa cuDNN sendiri, jadi cukup cuBLAS.
+nvidia-cublas-cu12>=12.4,<13

@@ -1,0 +1,4 @@
+# Narasi komentar sebelum hook: Kokoro-82M (Apache 2.0), jalan lokal di CPU, gratis.
+# Model (~330 MB) diunduh otomatis ke models/kokoro saat pertama dipakai.
+kokoro>=0.9.4
+soundfile

@@ -3,3 +3,7 @@ output/
 .venv/
 __pycache__/
 dist/
+models/
+.tmp/
+creators.json
+tools/

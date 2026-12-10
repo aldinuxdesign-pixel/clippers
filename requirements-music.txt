@@ -1,0 +1,4 @@
+# Pendeteksi musik (aturan: tanpa musik pihak ketiga). Model PANNs CNN14
+# (~360 MB, CC BY 4.0) diunduh otomatis ke models/panns saat pertama dipakai.
+torch
+torchlibrosa

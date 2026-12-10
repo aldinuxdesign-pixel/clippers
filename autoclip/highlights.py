@@ -15,7 +15,8 @@ import subprocess
 
 import numpy as np
 
-from .common import Clip, Sentence, fmt_time, log
+from .common import (Clip, Sentence, claude_code_auth, claude_code_env, claude_code_exe,
+                     fmt_time, log)
 
 HYPE_WORDS = [
     # Indonesian
@@ -77,8 +78,50 @@ def candidate_windows(sents: list[Sentence], min_len: float, max_len: float,
     return out
 
 
-def heuristic_pick(sents, duration, loud, heat, args) -> list[Clip]:
+def _music_secs(music, a: float, b: float, thr: float) -> int:
+    if music is None:
+        return 0
+    seg = music[int(a):max(int(a) + 1, int(np.ceil(b)))]
+    return int((seg >= thr).sum())
+
+
+def _unsafe_secs(unsafe, a: float, b: float) -> int:
+    if unsafe is None:
+        return 0
+    return int(unsafe[int(a):max(int(a) + 1, int(np.ceil(b)))].sum())
+
+
+def heuristic_pick(sents, duration, loud, heat, args, music=None, unsafe=None,
+                   msig=None) -> list[Clip]:
+    from . import mood as mood_mod
     wins = candidate_windows(sents, args.min_len, args.max_len, args.ideal_len)
+    n0 = len(wins)
+    if music is not None:
+        wins = [(i, j) for i, j in wins if _music_secs(
+            music, sents[i].start, sents[j].end, args.music_threshold) < args.music_seconds]
+        if n0 and len(wins) < n0:
+            log(f"  skipped {n0 - len(wins)} of {n0} candidate moments because they contain music")
+    if unsafe is not None:
+        n1 = len(wins)
+        wins = [(i, j) for i, j in wins if _unsafe_secs(unsafe, sents[i].start, sents[j].end) == 0]
+        if len(wins) < n1:
+            log(f"  skipped {n1 - len(wins)} more: nudity or drugs on screen / in the talk")
+    moods = {}
+    if msig is not None:
+        allowed = set(args.moods)
+        keep = []
+        for i, j in wins:
+            m = mood_mod.score(msig, sents[i].start, sents[j].end)
+            ok = {k: v for k, v in m["scores"].items() if k in allowed}
+            if ok and max(ok.values()) >= args.mood_min:
+                best = max(ok, key=ok.get)
+                m.update(mood=best, strength=ok[best])
+                moods[(i, j)] = m
+                keep.append((i, j))
+        if len(keep) < len(wins):
+            log(f"  skipped {len(wins) - len(keep)} more without a clear mood "
+                f"({', '.join(args.moods)})")
+        wins = keep
     if not wins:
         return []
     feats = []
@@ -94,9 +137,12 @@ def heuristic_pick(sents, duration, loud, heat, args) -> list[Clip]:
             nwords / max(1.0, sents[j].end - sents[i].start),      # pace
             sum(text.count(k) for k in HYPE_WORDS) + text.count("!") + text.count("?"),
             1.0 if ("?" in first or any(k in first for k in HYPE_WORDS)) else 0.0,  # hook
+            moods[(i, j)]["strength"] if moods else 0.0,           # clear emotion
         ])
     F = np.array(feats, dtype=np.float32)
-    weights = np.array([2.5, 0.8, 0.6, 0.5, 1.0, 0.6], dtype=np.float32)
+    weights = np.array([2.5, 0.8, 0.6, 0.5, 1.0, 0.6, 3.0], dtype=np.float32)
+    if not moods:
+        weights[6] = 0
     if not heat.any():
         weights[0] = 0
     score = sum(_z(F[:, k]) * weights[k] for k in range(F.shape[1])) / weights.sum()
@@ -123,10 +169,15 @@ def heuristic_pick(sents, duration, loud, heat, args) -> list[Clip]:
         first = sents[i].text
         title = first if len(first) <= 70 else first[:67].rsplit(" ", 1)[0] + "..."
         pct = 50 + 49 * (sc - smin) / (smax - smin) if smax > smin else 75
-        clips.append(Clip(start=sents[i].start, end=sents[j].end, title=title,
-                          hook=_short_hook(first),
-                          reason="Auto-scored: replay heatmap, loudness, pace, hype words",
-                          score=int(pct)))
+        m = moods.get((i, j))
+        c = Clip(start=sents[i].start, end=sents[j].end, title=title,
+                 hook=_short_hook(first),
+                 reason=(f"{mood_mod.LABEL_ID[m['mood']]}: {m['why']}" if m else
+                         "Auto-scored: replay heatmap, loudness, pace, hype words"),
+                 score=int(pct))
+        if m:
+            c.mood, c.mood_strength = m["mood"], m["strength"]
+        clips.append(c)
     return clips
 
 
@@ -138,6 +189,55 @@ def _short_hook(sentence: str, max_words: int = 8) -> str:
     # prefer ending at a comma inside the cut
     if "," in cut:
         cut = cut[:cut.rfind(",")]
+    return cut.rstrip(",;:") + "…"
+
+
+# ------------------------------------------------------------------ hook first
+
+def pick_hook(clip: Clip, sents: list[Sentence], loud, heat, args,
+              msig=None) -> tuple[float, float] | None:
+    """The clip's most gripping 3-10 s (whole sentences), to play first as a teaser.
+    Must not be the clip's own opening, otherwise there is nothing to move."""
+    inside = [s for s in sents if s.start >= clip.start - 0.01 and s.end <= clip.end + 0.01]
+    if len(inside) < 2:
+        return None
+    lz = _z(loud) if loud is not None and len(loud) > 4 else None
+    hz = _z(heat) if heat is not None and heat.any() else None
+    best, best_score = None, -1e9
+    for i in range(len(inside)):
+        if inside[i].start < clip.start + args.hook_min:          # not the opening
+            continue
+        for j in range(i, len(inside)):
+            a, b = inside[i].start, inside[j].end
+            d = b - a
+            if d > args.hook_max:
+                break
+            if d < args.hook_min:
+                continue
+            sa, sb = int(a), max(int(a) + 1, int(np.ceil(b)))
+            text = " ".join(s.text for s in inside[i:j + 1]).lower()
+            score = 0.0
+            if lz is not None:
+                score += 1.0 * float(lz[sa:sb].mean()) + 0.6 * float(lz[sa:sb].max())
+            if hz is not None:
+                score += 1.2 * float(hz[sa:sb].mean())
+            score += 0.5 * sum(text.count(k) for k in HYPE_WORDS)
+            score += 0.4 * (text.count("!") + text.count("?"))
+            score += 0.3 * sum(1 for e in clip.emphasis if e in text)
+            if msig is not None and clip.mood:
+                from .mood import hook_bonus
+                score += hook_bonus(msig, clip.mood, a, b)
+            score -= 0.05 * abs(d - 7)                                  # ~7 s reads best
+            if score > best_score:
+                best, best_score = (a, b), score
+    return best
+
+
+def _title_from(text: str, limit: int = 70) -> str:
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit - 1].rsplit(" ", 1)[0]
     return cut.rstrip(",;:") + "…"
 
 
@@ -160,9 +260,16 @@ SCHEMA = {
                     "description": {"type": "string"},
                     "hashtags": {"type": "array", "items": {"type": "string"}},
                     "emphasis_words": {"type": "array", "items": {"type": "string"}},
+                    "hook_start_line": {"type": "integer"},
+                    "hook_end_line": {"type": "integer"},
+                    "commentary": {"type": "string"},
+                    "voiceover": {"type": "string"},
+                    "mood": {"type": "string",
+                             "enum": ["funny", "sad", "awkward", "confused", "shocked"]},
                 },
                 "required": ["start_line", "end_line", "title", "hook", "reason", "score",
-                             "description", "hashtags", "emphasis_words"],
+                             "description", "hashtags", "emphasis_words", "hook_start_line",
+                             "hook_end_line", "commentary", "voiceover", "mood"],
                 "additionalProperties": False,
             },
         }
@@ -191,37 +298,46 @@ unless told otherwise. Titles are catchy but honest (no clickbait that misleads)
 - hook: on-screen text of at most 8 words shown during the first seconds.
 - emphasis_words: up to 6 single words from the clip worth highlighting in the captions.
 - score: 0-100 estimate of how well the clip would perform.
+- hook_start_line / hook_end_line: the clip's single most gripping 3-10 seconds (whole \
+lines inside the clip, NOT its first line). This teaser is played first, then the clip \
+starts from the beginning, so it must make a viewer want to see how it got there.
+- commentary: 1-2 sentences of the clipper's own take on the moment (a reaction, context \
+or opinion a fan would add), in the same language as the title. Not a summary of the clip.
+- voiceover: one short line (6-14 words, about 3 seconds) a narrator says right before the \
+hook plays: the clipper's own reaction or a tease that makes people stay, without giving the \
+payoff away. Plain spoken words in English, no emoji, hashtags or quotes. Refer to the \
+creator by name.
+- Only pick moments with a clear emotion a viewer feels right away: funny (a joke, a \
+fail, laughing fits), sad (a genuine emotional moment), awkward (cringe, silence, a joke \
+that lands badly), confused (nobody knows what is going on) or shocked (a scare, a reveal). \
+Set mood to the one that fits best. Skip informational or filler moments even if they are \
+loud. If fewer moments qualify, return fewer clips.
+- Never pick a moment with nudity or sexual content, or with drugs (use, talk about getting \
+high, buying or showing drugs); the "Unsafe" signal lists seconds a detector flagged.
+- Swearing is fine (it is beeped), but never put a swear word in the title, hook, \
+description, commentary or voiceover.
+- Never pick a moment that contains music (songs, radio, background music) or other \
+third-party content such as TV, films or other creators' videos; skip it even if it is good.
 - Rank clips from best to worst."""
 
 
-def ai_pick(sents: list[Sentence], duration: float, loud, heat, meta: dict, args) -> list[Clip]:
+# US$ per million tokens (input, output), Claude API list prices, Dec 2026
+PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0),
+          "claude-haiku-5-5": (0.10, 0.50)}
+
+
+def _log_cost(resp, args) -> None:
+    u = resp.usage
+    model = getattr(resp, "model", None) or args.model
+    p_in, p_out = PRICES.get(model, PRICES.get(args.model, (0.0, 0.0)))
+    cost = (u.input_tokens * p_in + u.output_tokens * p_out) / 1e6
+    log(f"Claude usage: {u.input_tokens} input + {u.output_tokens} output tokens "
+        f"({model}, effort {args.ai_effort}) ~ US${cost:.3f}")
+
+
+def _ask_api(user: str, args) -> dict:
+    """Claude API (billed per token to a Console organization)."""
     import anthropic
-
-    lines = [f"[{i}] {fmt_time(s.start)}-{fmt_time(s.end)} {s.text}" for i, s in enumerate(sents)]
-    signals = []
-    if heat.any():
-        top = np.argsort(-heat)[:20]
-        signals.append("Most-replayed seconds (YouTube heatmap, strongest first): "
-                       + ", ".join(fmt_time(t) for t in sorted(top, key=lambda t: -heat[t])))
-    lz = _z(loud)
-    peaks = [int(t) for t in np.argsort(-lz)[:25] if lz[t] > 1.5]
-    if peaks:
-        signals.append("Loudest moments (laughter/shouting/excitement): "
-                       + ", ".join(fmt_time(t) for t in sorted(peaks)))
-    lang_note = f"Write titles/descriptions/hashtags in: {args.out_lang}." if args.out_lang else ""
-    user = f"""Video title: {meta.get('title', '')}
-Channel: {meta.get('channel', '')}
-Duration: {fmt_time(duration)}
-
-Pick between 1 and {args.max_clips} clips (aim for {args.min_clips}-{args.max_clips} if the \
-video has that many strong moments). Each clip must be {args.min_len:.0f}-{args.max_len:.0f} \
-seconds long, ideally around {args.ideal_len:.0f} seconds. A clip runs from the start of \
-start_line to the end of end_line. {lang_note}
-
-{chr(10).join(signals)}
-
-Transcript (one line per sentence, [index] start-end text):
-{chr(10).join(lines)}"""
 
     client = anthropic.Anthropic()
     log(f"Asking Claude ({args.model}) to pick the best moments...")
@@ -231,7 +347,7 @@ Transcript (one line per sentence, [index] start-end text):
             max_tokens=16000,
             system=SYSTEM,
             messages=[{"role": "user", "content": user}],
-            output_config={"effort": "high",
+            output_config={"effort": args.ai_effort,
                            "format": {"type": "json_schema", "schema": SCHEMA}},
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
@@ -249,8 +365,106 @@ Transcript (one line per sentence, [index] start-end text):
         raise SystemExit("error: Claude declined to analyse this video. Try --no-ai.")
     if resp.stop_reason == "max_tokens":
         raise SystemExit("error: Claude's answer was cut off. Try a lower --max-clips.")
+    _log_cost(resp, args)
     text = next(b.text for b in resp.content if b.type == "text")
-    data = json.loads(text)
+    return json.loads(text)
+
+
+def _ask_claude_code(user: str, args, exe: str) -> dict:
+    """Claude through the Claude Code CLI in print mode: runs on the user's own Claude
+    login, so it only counts against the plan's 5-hour and weekly limits."""
+    log(f"Asking Claude ({args.model}, effort {args.ai_effort}) via Claude Code "
+        "(counts against your Claude plan limits, no API billing)...")
+    # Run it as a plain standalone CLI: drop variables of any Claude session this was
+    # started from (desktop app, IDE) and any API key, which would switch it to API billing.
+    env = claude_code_env()
+    cmd = [exe, "-p", "--output-format", "json", "--model", args.model,
+           "--effort", args.ai_effort, "--tools", "", "--no-session-persistence",
+           "--strict-mcp-config", "--system-prompt", SYSTEM,
+           "--json-schema", json.dumps(SCHEMA)]
+    try:
+        r = subprocess.run(cmd, input=user, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env=env, timeout=1200)
+    except subprocess.TimeoutExpired:
+        raise SystemExit("error: Claude Code took too long. Try again, or use --no-ai.")
+    try:
+        d = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        tail = (r.stderr or r.stdout).strip()[-400:]
+        raise SystemExit(f"error: Claude Code failed (exit {r.returncode}): {tail}")
+    if d.get("is_error") or d.get("subtype") != "success":
+        msg = str(d.get("result") or d.get("subtype") or "unknown error")
+        if re.search(r"limit|quota|rate", msg, re.I):
+            raise SystemExit(f"error: Claude plan limit reached ({msg[:200]}). Wait for the "
+                             "limit to reset, or use the built-in scorer (--no-ai).")
+        if re.search(r"log ?in|auth|credential", msg, re.I):
+            raise SystemExit("error: Claude Code is not logged in. Run `claude` once in a "
+                             "terminal and log in with your Claude account.")
+        raise SystemExit(f"error: Claude Code: {msg[:300]}")
+    u = d.get("usage") or {}
+    tin = (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0) \
+        + (u.get("cache_read_input_tokens") or 0)
+    log(f"Claude usage: {tin} input + {u.get('output_tokens', 0)} output tokens "
+        f"({args.model}, effort {args.ai_effort}) on your Claude plan "
+        f"(API list price would be ~US${d.get('total_cost_usd') or 0:.2f}; not billed)")
+    data = d.get("structured_output")
+    if data is None:
+        data = json.loads(d.get("result") or "{}")
+    return data
+
+
+def _ask_claude(user: str, args) -> dict:
+    # The API is billed per token: only when explicitly asked for (--ai-backend api).
+    # Everything else runs on the Claude subscription through Claude Code.
+    if args.ai_backend == "api":
+        return _ask_api(user, args)
+    return _ask_claude_code(user, args, claude_code_exe())
+
+
+def ai_pick(sents: list[Sentence], duration: float, loud, heat, meta: dict, args,
+            music=None, unsafe=None, msig=None) -> list[Clip]:
+    bad_music, bad_unsafe = _bad_lines(sents, music, unsafe, args)
+    lines = [f"[{i}] {fmt_time(s.start)}-{fmt_time(s.end)}"
+             + (" [MUSIC]" if i in bad_music else "") + (" [UNSAFE]" if i in bad_unsafe else "")
+             + f" {s.text}" for i, s in enumerate(sents)]
+    signals = []
+    if heat.any():
+        top = np.argsort(-heat)[:20]
+        signals.append("Most-replayed seconds (YouTube heatmap, strongest first): "
+                       + ", ".join(fmt_time(t) for t in sorted(top, key=lambda t: -heat[t])))
+    lz = _z(loud)
+    peaks = [int(t) for t in np.argsort(-lz)[:25] if lz[t] > 1.5]
+    if peaks:
+        signals.append("Loudest moments (laughter/shouting/excitement): "
+                       + ", ".join(fmt_time(t) for t in sorted(peaks)))
+    if bad_music or bad_unsafe:
+        signals.append("Lines marked [MUSIC] contain copyrighted music; lines marked [UNSAFE] "
+                       "show nudity or drugs. A clip must NEVER include a marked line: start "
+                       "and end every clip between them.")
+    if msig is not None:
+        for key, label in (("laugh", "Laughter heard"), ("cry", "Crying or sighing heard"),
+                           ("scream", "Screaming heard")):
+            arr = msig.get(key)
+            if arr is not None:
+                top = [int(t) for t in np.argsort(-arr)[:25] if arr[t] >= 0.3]
+                if top:
+                    signals.append(f"{label}: " + ", ".join(fmt_time(t) for t in sorted(top)))
+    lang_note = f"Write titles/descriptions/hashtags in: {args.out_lang}." if args.out_lang else ""
+    user = f"""Video title: {meta.get('title', '')}
+Channel: {meta.get('channel', '')}
+Duration: {fmt_time(duration)}
+
+Pick between 1 and {args.max_clips + 3} clips (aim for {args.min_clips + 2}-{args.max_clips + 3} \
+if the video has that many strong moments), best first. Each clip must be {args.min_len:.0f}-{args.max_len:.0f} \
+seconds long, ideally around {args.ideal_len:.0f} seconds. A clip runs from the start of \
+start_line to the end of end_line. {lang_note}
+
+{chr(10).join(signals)}
+
+Transcript (one line per sentence, [index] start-end text):
+{chr(10).join(lines)}"""
+
+    data = _ask_claude(user, args)
 
     clips: list[Clip] = []
     for c in data["clips"]:
@@ -261,19 +475,79 @@ Transcript (one line per sentence, [index] start-end text):
                     hook=c["hook"].strip(), reason=c["reason"].strip(),
                     score=int(c["score"]), description=c["description"].strip(),
                     hashtags=[h if h.startswith("#") else "#" + h for h in c["hashtags"]],
-                    emphasis=[w.lower() for w in c["emphasis_words"]])
+                    emphasis=[w.lower() for w in c["emphasis_words"]],
+                    commentary=c["commentary"].strip(),
+                    voiceover=c.get("voiceover", "").strip(),
+                    mood=c.get("mood", ""))
+        hi, hj = c["hook_start_line"], c["hook_end_line"]
+        if i < hi <= hj <= j:
+            hs, he = sents[hi].start, sents[hj].end
+            if args.hook_min * 0.8 <= he - hs <= args.hook_max * 1.5:
+                clip.hook_start, clip.hook_end = hs, he
         if clip.duration < args.min_len * 0.6 or clip.duration > args.max_len * 1.5:
             log(f"  skipping '{clip.title}' ({clip.duration:.0f}s is outside the length range)")
             continue
         if any(not (clip.end <= o.start or clip.start >= o.end) for o in clips):
             continue
         clips.append(clip)
-    return clips[: args.max_clips]
+    return clips
 
 
 # ------------------------------------------------------------------ entry
 
-def pick_clips(source, sents: list[Sentence], args) -> list[Clip]:
+def _bad_lines(sents: list[Sentence], music, unsafe, args) -> tuple[set, set]:
+    """Indices of transcript lines whose time span (gap before the line included)
+    contains music or unsafe seconds."""
+    bm, bu = set(), set()
+    prev = 0.0
+    for i, s in enumerate(sents):
+        a, b = int(prev), max(int(prev) + 1, int(np.ceil(s.end)))
+        if music is not None and (music[a:b] >= args.music_threshold).any():
+            bm.add(i)
+        if unsafe is not None and (unsafe[a:b] > 0).any():
+            bu.add(i)
+        prev = s.end
+    return bm, bu
+
+
+def _trim_clean(c: Clip, sents: list[Sentence], music, unsafe, args) -> bool:
+    """Shrink the clip to its longest run of clean lines (no music, nothing unsafe).
+    True if what is left is still long enough."""
+    bm, bu = _bad_lines(sents, music, unsafe, args)
+    idx = [i for i, s in enumerate(sents) if s.start >= c.start - 0.01 and s.end <= c.end + 0.01]
+    best, run = [], []
+    for i in idx:
+        if i in bm or i in bu:
+            run = []
+        else:
+            run.append(i)
+            if sents[run[-1]].end - sents[run[0]].start > (
+                    sents[best[-1]].end - sents[best[0]].start if best else -1):
+                best = list(run)
+    if not best:
+        return False
+    start, end = sents[best[0]].start, sents[best[-1]].end
+    if end - start < args.min_len:
+        return False
+    c.start, c.end = start, end
+    if c.has_hook_first and not (start <= c.hook_start and c.hook_end <= end
+                                 and c.hook_start > start + 0.5):
+        c.hook_start = c.hook_end = None      # re-picked inside the clean part later
+    return True
+
+
+def _ranges(idx) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for t in map(int, idx):
+        if out and t == out[-1][1] + 1:
+            out[-1] = (out[-1][0], t)
+        else:
+            out.append((t, t))
+    return out
+
+
+def pick_clips(source, sents: list[Sentence], args, music=None, unsafe=None,
+               msig=None) -> list[Clip]:
     log("Measuring loudness...")
     loud = loudness_per_second(source.video, source.duration)
     heat = heat_per_second(source.heatmap, source.duration)
@@ -281,32 +555,85 @@ def pick_clips(source, sents: list[Sentence], args) -> list[Clip]:
         log("Using YouTube 'Most replayed' data as a signal.")
 
     use_ai = not args.no_ai
-    if use_ai and not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
-                       or _has_ant_profile()):
-        log("No Anthropic credentials found (set ANTHROPIC_API_KEY or run `ant auth login`); "
-            "using the built-in scorer instead.")
-        use_ai = False
-    if use_ai:
-        try:
-            import anthropic  # noqa: F401
-        except ImportError:
-            log("anthropic package not installed; using the built-in scorer.")
+    via_cc = args.ai_backend != "api"     # never falls back to the (billed) API by itself
+    if use_ai and via_cc:
+        exe = claude_code_exe()
+        auth = claude_code_auth(exe) if exe else ""
+        if not exe:
+            log("Claude Code CLI (`claude`) not found; using the built-in scorer instead.")
             use_ai = False
+        elif auth != "claude.ai":
+            log(f"Claude Code is not logged in with a Claude subscription (login: "
+                f"{auth or 'none'}); refusing, because that would be billed outside your plan. "
+                "Using the built-in scorer instead.")
+            use_ai = False
+    elif use_ai:
+        if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
+                or _has_ant_profile()):
+            log("No Claude Code and no Anthropic API credentials found; "
+                "using the built-in scorer instead.")
+            use_ai = False
+        else:
+            try:
+                import anthropic  # noqa: F401
+            except ImportError:
+                log("anthropic package not installed; using the built-in scorer.")
+                use_ai = False
 
     if use_ai:
         clips = ai_pick(sents, source.duration, loud, heat,
-                        {"title": source.title, "channel": source.channel}, args)
+                        {"title": source.title, "channel": source.channel}, args, music,
+                        unsafe, msig)
+        if music is not None or unsafe is not None:   # house rules: no music, nudity, drugs
+            kept = []
+            for c in clips:
+                n = _music_secs(music, c.start, c.end, args.music_threshold)
+                bad = _unsafe_secs(unsafe, c.start, c.end)
+                if n >= args.music_seconds or bad:
+                    why = f"{n}s of music" if n >= args.music_seconds else "nudity or drugs"
+                    if _trim_clean(c, sents, music, unsafe, args):
+                        log(f"  trimmed '{c.title}' to {c.duration:.0f}s ({why} cut out)")
+                    else:
+                        log(f"  dropped '{c.title}': {why} detected")
+                        continue
+                kept.append(c)
+            clips = kept
+        clips = clips[: args.max_clips]
+        if msig is not None:                    # mood strength for the badge
+            from . import mood as mood_mod
+            for c in clips:
+                m = mood_mod.score(msig, c.start, c.end)
+                if c.mood in m["scores"]:
+                    c.mood_strength = m["scores"][c.mood]
     else:
         log("Scoring moments with the built-in scorer...")
-        clips = heuristic_pick(sents, source.duration, loud, heat, args)
+        clips = heuristic_pick(sents, source.duration, loud, heat, args, music, unsafe, msig)
+
+    for c in clips:
+        if args.hook_first and not c.has_hook_first:
+            h = pick_hook(c, sents, loud, heat, args, msig)
+            if h:
+                c.hook_start, c.hook_end = h
+        if not use_ai and c.has_hook_first:
+            # the built-in scorer has no writer: title the clip with its best line
+            line = " ".join(s.text for s in sents
+                            if s.start >= c.hook_start - 0.01 and s.end <= c.hook_end + 0.01)
+            if line:
+                c.title = _title_from(line)
+                c.hook = _short_hook(c.title)
+        if not args.hook_first:
+            c.hook_start = c.hook_end = None
 
     # small breathing room around speech, kept inside the video
     for c in clips:
         c.start = max(0.0, c.start - 0.15)
         c.end = min(source.duration, c.end + 0.35)
+        if c.has_hook_first:
+            c.hook_start = max(c.start, c.hook_start - 0.1)
+            c.hook_end = min(c.end, c.hook_end + 0.3)
     return clips
 
 
 def _has_ant_profile() -> bool:
-    cfg = os.path.expanduser("~/.config/anthropic")
-    return os.path.isdir(cfg) and any(os.scandir(cfg))
+    from .common import has_ant_signin
+    return has_ant_signin()

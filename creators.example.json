@@ -1,0 +1,12 @@
+{
+  "creators": [
+    {
+      "name": "Nama Kreator",
+      "handle": "@namakreator",
+      "match": ["UCxxxxxxxxxxxxxxxxxxxxxx", "@namakreator", "Nama Channel Kreator"],
+      "stream_url": "",
+      "permission": "Program clipper resmi, aturan diterima 2026-12-10",
+      "rules_url": "https://link-ke-aturan-clipping"
+    }
+  ]
+}

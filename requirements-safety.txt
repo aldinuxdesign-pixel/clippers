@@ -1,0 +1,5 @@
+# Filter nudity & narkoba di layar (jalan lokal di CPU, gratis).
+# NudeNet (MIT, model ~12 MB ikut paket) + OpenCLIP ViT-B-32 laion2B (MIT, ~605 MB,
+# diunduh otomatis ke models/openclip saat pertama dipakai).
+nudenet==3.4.2
+open-clip-torch==4.3.0

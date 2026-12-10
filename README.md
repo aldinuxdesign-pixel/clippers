@@ -98,19 +98,40 @@ python -m autoclip podcast.mp4 --layout blur --style clean
 | `--min-len 20 --max-len 60 --ideal-len 35` | Durasi klip (detik) |
 | `--lang id` | Bahasa yang diucapkan (lebih cepat dan akurat daripada deteksi otomatis) |
 | `--transcriber captions` | Pakai caption YouTube (cepat) daripada Whisper (akurat) |
-| `--whisper-model medium` | Model lebih besar = lebih akurat, lebih lambat |
+| `--whisper-model large-v3` | Model Whisper. Default `auto`: `large-v3-turbo` di GPU, `small` di CPU |
+| `--device cpu` | Paksa Whisper di CPU (`auto` = GPU kalau library CUDA-nya ada) |
 | `--layout auto/face/blur/center` | Cara mengubah ke vertikal |
 | `--style bold/clean/minimal` | Gaya caption |
 | `--highlight FFD60A` | Warna kata aktif (hex) |
 | `--words-per-line 3` | Jumlah kata per baris caption |
-| `--no-hook --no-zoom --no-progress --no-credit` | Matikan efek tertentu |
+| `--creator "IShowSpeed" --handle @IShowSpeed` | Kreator yang dikredit (default: dari video) |
+| `--stream-url LINK` | Link stream/VOD asli untuk kredit (default: link video yang dipotong) |
+| `--no-hook-first` | Jangan putar momen terbaik klip di awal |
+| `--hook-min 3 --hook-max 10` | Panjang hook di awal (detik) |
+| `--transition fade` | Transisi hook → klip: `fade`, `fadeblack`, `fadewhite`, `zoomin`, `smoothleft`, … |
+| `--music-threshold 0.35 --music-seconds 2` | Kepekaan pendeteksi musik |
+| `--no-hook --no-zoom --no-progress` | Matikan efek tertentu |
 | `--no-ai` | Jangan pakai Claude |
 | `--cookies-from-browser chrome` | Pakai login YouTube dari browser (kalau diminta "bukan bot") |
 
 **Kecepatan:** transkripsi paling lama. Dengan Whisper `small` di CPU 4 core,
-video 10 menit butuh sekitar 2–3 menit (video 1 jam ±15–20 menit; dengan GPU
-NVIDIA jauh lebih cepat). Transkrip disimpan di `output/.cache`, jadi menjalankan
-ulang video yang sama hanya mengulang pemilihan dan render. Render ±20 detik per klip.
+video 10 menit butuh sekitar 2–3 menit (video 1 jam ±15–20 menit). Transkrip
+disimpan di `output/.cache`, jadi menjalankan ulang video yang sama hanya mengulang
+pemilihan dan render. Render ±20 detik per klip.
+
+**GPU NVIDIA (disarankan kalau ada):** Whisper otomatis memakai GPU dan model
+`large-v3-turbo` yang jauh lebih akurat, asalkan library CUDA 12 terpasang:
+
+```bash
+pip install -r requirements-gpu.txt
+```
+
+Kalau library itu tidak ada, tool tetap jalan di CPU dan menulis cara
+memasangnya di log. Di portal, lampu **GPU** hijau berarti GPU sedang dipakai.
+
+Model Whisper diunduh sekali ke folder `models/` di dalam proyek (large-v3-turbo
+±1,6 GB). Untuk menyimpannya di tempat lain, set `AUTOCLIP_MODELS`. Taruh proyek
+di drive yang lega: model, cache video, dan hasil klip cepat memakan ruang.
 
 **Biaya AI (perkiraan):** satu video 1 jam sekitar US$0,10–0,50 dengan
 `claude-opus-5-5`.
@@ -134,16 +155,65 @@ ubah pitch, speed-up, noise, frame/border, dll.):
   (3 strike = channel dihapus), dan sengketa yang kalah karena terlihat sengaja
   mengakali.
 
-Yang dilakukan tool ini:
+Yang dilakukan tool ini (aturan rumah, berlaku untuk **semua** kreator):
 
-1. **Cek lisensi:** video berlisensi Creative Commons (CC BY) boleh dipakai ulang
-   dengan kredit. Di YouTube, cari dengan filter *Fitur → Creative Commons*.
-2. **Daftar izin** `permissions.json` (salin dari `permissions.example.json`):
-   channel milik sendiri, klien, atau kreator yang membuka **program clipper**.
-   Banyak podcaster dan streamer membayar clipper dan memberi izin resmi.
-3. **Kredit otomatis:** teks "Source: <channel>" di video, serta atribusi
-   lengkap di caption posting.
-4. Kalau izin belum terverifikasi, `report.html` menampilkan peringatan merah.
+1. **Kredit kreator di setiap klip:** "Credit: Nama (@handle)" tampil di video
+   sepanjang klip, dan setiap caption memuat nama, @handle, dan link stream asli
+   (dengan timestamp momen itu kalau link-nya video yang sama).
+2. **Editing sendiri, bukan repost:** momen terbaik klip diputar dulu sebagai
+   hook (3–10 detik), lalu transisi halus ke klip utuh. Ditambah caption per
+   kata, zoom, judul, dan kolom **komentar kamu** yang masuk ke caption posting.
+3. **Tanpa musik pihak ketiga:** pendeteksi musik (PANNs CNN14) memeriksa tiap
+   detik audio; momen yang ada musiknya tidak dipilih, dan sisanya ditandai di
+   laporan. Footage pihak ketiga (TV, film, video kreator lain) tetap cek manual.
+4. **Siap takedown:** catat link tiap posting di portal. Halaman **Postingan &
+   takedown** mengumpulkan semuanya per kreator, jadi kalau tim kreator meminta,
+   kamu tahu persis apa yang harus diturunkan.
+
+**Kualitas klip: hanya momen bermood.** Tanpa AI, tiap kandidat diberi skor mood
+**lucu, sedih, canggung, bingung, kaget**. Skornya dari suara (tawa, isak/desah,
+teriakan, terkesiap; model PANNs yang sama dengan pendeteksi musik), kata-kata
+streamer ("haha", "bro what", "I'm sorry", "wkwk", "huh?"), dan jeda canggung.
+Momen tanpa mood yang jelas dibuang (`--mood-min 0.4`, `--moods funny,shocked`,
+`--any-mood` untuk mematikan). Narasinya ikut mood. Batasannya: heuristik tidak
+mengerti lelucon dan tidak bisa membedakan dialog cutscene game dari reaksi
+streamer. Untuk kualitas terbaik, pakai Claude (`ANTHROPIC_API_KEY`), yang membaca
+transkripnya dan hanya memilih momen yang benar-benar lucu/sedih/canggung.
+
+**Aman untuk iklan:**
+- **Nudity & narkoba:** dicek per detik. NudeNet memeriksa bagian tubuh terbuka,
+  OpenCLIP memeriksa joint, bong, pil, suntikan, dan bubuk. Kata narkoba di
+  omongan juga dicek. Momen yang kena dibuang (`--no-safety` untuk mematikan,
+  `--nudity-threshold 0.5`, `--drug-threshold 0.6`). Butuh
+  `pip install -r requirements-safety.txt`.
+- **Kata kasar:** suaranya diganti beep 1 kHz dan caption-nya jadi `f***`, juga
+  di judul dan deskripsi (`--no-bleep` untuk mematikan). Daftar kata: Inggris +
+  Indonesia/Jawa/Melayu.
+
+**Narasi komentar sebelum hook (Kokoro):** tiap klip mendapat satu kalimat
+narator (±3 detik), misalnya *"IShowSpeed was not ready for what happens
+next."*. Suara itu diputar di atas beberapa detik sebelum momen hook, audio asli
+diredam ke 18%, lalu hook diputar penuh. Default suara `am_fenrir` (paling ekspresif) dengan kecepatan 1.15 dan kalimat bersemangat per mood. Script-nya ditulis Claude (atau
+template kalau tanpa AI). Di portal kamu bisa mengedit kalimatnya, memilih suara,
+lalu klik **Render ulang** untuk klip itu saja. Butuh
+`pip install -r requirements-voice.txt` (model ±330 MB ke `models/kokoro`).
+Kokoro belum punya suara bahasa Indonesia, jadi narasi hanya dibuat untuk video
+berbahasa Inggris (juga es/fr/hi/it/pt). Opsi: `--no-voiceover`,
+`--vo-voice am_michael|am_fenrir|am_puck|af_heart|af_bella|bm_george|bf_emma`,
+`--vo-speed 1.05`, `--vo-volume 0.18`.
+
+**Daftar kreator** `creators.json` (salin dari `creators.example.json`, atau isi
+dari portal): nama, @handle, link stream, catatan izin, dan link aturan
+clipping. Channel yang cocok dengan daftar ini dianggap "Izin tercatat".
+
+Pendeteksi musik butuh `pip install -r requirements-music.txt` (torch CPU).
+Model-nya diunduh sekali (±360 MB) ke `models/panns`. Kode model: PANNs
+(Kong dkk., 2020, MIT), bobot: Zenodo 3987831 (CC BY 4.0). Tanpa itu, tool
+hanya memeriksa tanda [Music]/♪ di transkrip.
+
+Tips sebelum publish: unggah dulu sebagai **private/unlisted** di YouTube.
+Pemeriksaan hak cipta YouTube Studio berjalan sebelum video publik, jadi klaim
+ketahuan duluan.
 
 Peluang usaha yang aman dengan tool ini: **jasa clipping untuk kreator**. Mereka
 memberi izin dan bayaran, kamu kirim 10–15 klip per episode.

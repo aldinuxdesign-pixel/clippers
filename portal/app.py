@@ -18,7 +18,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
 ROOT = Path(__file__).resolve().parent.parent          # folder that holds autoclip/
@@ -55,13 +55,13 @@ def load_job(jid: str) -> dict:
     p = _job_path(jid) / "job.json"
     if not p.exists():
         raise HTTPException(404, "job not found")
-    return json.loads(p.read_text())
+    return json.loads(p.read_text(encoding="utf-8"))
 
 
 def save_job(job: dict) -> None:
     p = _job_path(job["id"]) / "job.json"
     tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(job, ensure_ascii=False))
+    tmp.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)
 
 
@@ -79,9 +79,17 @@ NUM = {"min_clips": (1, 30), "max_clips": (1, 30), "min_len": (5, 180),
        "zoom_amount": (0, 0.4)}
 CHOICE = {"layout": {"auto", "face", "blur", "center"}, "style": {"bold", "clean", "minimal"},
           "transcriber": {"auto", "whisper", "captions"},
-          "whisper_model": {"tiny", "base", "small", "medium", "large-v3"}}
-FLAGS = {"no_ai", "no_hook", "no_zoom", "no_progress", "no_credit", "no_captions",
-         "no_uppercase"}
+          "whisper_model": {"auto", "tiny", "base", "small", "medium", "large-v3",
+                            "large-v3-turbo"},
+          "device": {"auto", "cpu", "cuda"}}
+CHOICE["vo_voice"] = {"am_michael", "am_fenrir", "am_puck", "af_heart", "af_bella",
+                      "bm_george", "bf_emma"}
+CHOICE["ai_effort"] = {"low", "medium", "high"}
+CHOICE["transition"] = {"fade", "fadeblack", "fadewhite", "dissolve", "smoothleft", "smoothup",
+                        "zoomin", "circleopen", "radial"}
+# the creator credit is always on in the portal (house rule), so no "no_credit" here
+FLAGS = {"no_ai", "no_hook", "no_zoom", "no_progress", "no_captions", "no_uppercase",
+         "no_hook_first", "no_voiceover", "no_bleep", "no_safety"}
 
 
 def build_args(opts: dict) -> list[str]:
@@ -112,6 +120,28 @@ def build_args(opts: dict) -> list[str]:
             if not re.fullmatch(r"[0-9a-fA-F]{6}", v):
                 raise HTTPException(400, f"{k} must be a hex colour")
             args += [f"--{k.replace('_', '-')}", v.upper()]
+    moods = opts.get("moods")
+    if isinstance(moods, list):
+        ok = [m for m in moods if m in {"funny", "sad", "awkward", "confused", "shocked"}]
+        if not ok:
+            raise HTTPException(400, "pick at least one mood")
+        if len(ok) < 5:
+            args += ["--moods", ",".join(ok)]
+    if opts.get("creator"):
+        v = str(opts["creator"]).strip()
+        if not re.fullmatch(r"[^\x00-\x1f]{1,60}", v):
+            raise HTTPException(400, "creator name: 1-60 characters")
+        args += ["--creator", v]
+    if opts.get("handle"):
+        v = str(opts["handle"]).strip()
+        if not re.fullmatch(r"@?[\w.\-]{1,40}", v):
+            raise HTTPException(400, "handle should look like @name")
+        args += ["--handle", v if v.startswith("@") else "@" + v]
+    if opts.get("stream_url"):
+        v = str(opts["stream_url"]).strip()
+        if not re.fullmatch(r"https?://\S{4,300}", v):
+            raise HTTPException(400, "stream link must start with http(s)://")
+        args += ["--stream-url", v]
     if opts.get("cookies_from_browser"):
         if opts["cookies_from_browser"] not in {"chrome", "firefox", "edge", "safari", "brave", "opera", "chromium"}:
             raise HTTPException(400, "unsupported browser")
@@ -208,7 +238,7 @@ def _recover() -> None:
     """On start: jobs that were running when the portal stopped are marked failed;
     queued ones are queued again."""
     for p in sorted(JOBS_DIR.glob("*/job.json"), key=lambda p: p.stat().st_mtime):
-        job = json.loads(p.read_text())
+        job = json.loads(p.read_text(encoding="utf-8"))
         if job["status"] == "running":
             job.update(status="failed", error="portal was restarted while this job ran")
             save_job(job)
@@ -231,18 +261,23 @@ def status():
             return True
         except Exception:
             return False
-    cfg = Path.home() / ".config" / "anthropic"
-    claude = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
-                  or (cfg.is_dir() and any(cfg.iterdir())))
+    from autoclip.common import claude_code_exe
+    claude = bool(claude_code_exe())   # runs on the user's Claude plan, no API billing
     cv_ok = False
     try:
         import cv2
         cv_ok = hasattr(cv2, "CascadeClassifier")
     except Exception:
         pass
+    try:
+        from autoclip.transcribe import _cuda_problem
+        gpu_note = _cuda_problem()
+    except Exception as e:
+        gpu_note = str(e)
     return {"ffmpeg": bool(shutil.which("ffmpeg")), "ytdlp": has("yt_dlp"),
             "whisper": has("faster_whisper"), "opencv": cv_ok,
             "anthropic": has("anthropic"), "claude": claude,
+            "gpu": gpu_note is None, "gpu_note": gpu_note,
             "queue": _queue.qsize(), "running": list(_procs)}
 
 
@@ -285,7 +320,7 @@ def list_jobs():
     jobs = []
     for p in JOBS_DIR.glob("*/job.json"):
         try:
-            j = json.loads(p.read_text())
+            j = json.loads(p.read_text(encoding="utf-8"))
         except Exception:
             continue
         j.update(_result_summary(j))
@@ -299,7 +334,7 @@ def _result_summary(job: dict) -> dict:
         return {}
     cj = _job_path(job["id"]) / job["result"] / "clips.json"
     try:
-        d = json.loads(cj.read_text())
+        d = json.loads(cj.read_text(encoding="utf-8"))
         return {"title": d["source"]["title"], "n_clips": len(d["clips"])}
     except Exception:
         return {}
@@ -311,11 +346,13 @@ def get_job(jid: str, log_lines: int = 60):
     lp = _job_path(jid) / "log.txt"
     job["log"] = lp.read_text(encoding="utf-8").splitlines()[-log_lines:] if lp.exists() else []
     if job["status"] == "done":
-        d = json.loads((_job_path(jid) / job["result"] / "clips.json").read_text())
+        d = json.loads((_job_path(jid) / job["result"] / "clips.json").read_text(encoding="utf-8"))
         base = f"/files/{jid}/"
-        for c in d["clips"]:
+        st = _load_status(jid)
+        for i, c in enumerate(d["clips"]):
             c["url"] = base + c["file"]
             c["srt_url"] = base + Path(c["file"]).with_suffix(".srt").name
+            c["status"] = st.get(str(i), {})
         job["result_data"] = d
     return job
 
@@ -374,6 +411,158 @@ def zip_job(jid: str):
                 if f.suffix in (".mp4", ".srt", ".txt", ".json", ".html"):
                     z.write(f, f.name)
     return FileResponse(zp, filename=f"{folder.name}_clips.zip")
+
+
+# ------------------------------------------------------------------ creators
+
+CREATORS = ROOT / "creators.json"
+
+
+def _read_creators() -> list[dict]:
+    try:
+        return json.loads(CREATORS.read_text(encoding="utf-8")).get("creators", [])
+    except Exception:
+        return []
+
+
+@app.get("/api/creators")
+def list_creators():
+    return _read_creators()
+
+
+@app.post("/api/creators")
+async def save_creator(c: dict = Body(...)):
+    name = str(c.get("name", "")).strip()
+    if not 1 <= len(name) <= 60:
+        raise HTTPException(400, "creator name: 1-60 characters")
+    entry = {"name": name}
+    for k, lim in (("handle", 40), ("stream_url", 300), ("permission", 300), ("rules_url", 300)):
+        v = str(c.get(k, "") or "").strip()
+        if len(v) > lim:
+            raise HTTPException(400, f"{k} is too long")
+        if v:
+            entry[k] = v
+    if entry.get("handle") and not entry["handle"].startswith("@"):
+        entry["handle"] = "@" + entry["handle"]
+    entry["match"] = [x for x in {name, entry.get("handle", "")} | set(c.get("match") or []) if x][:10]
+    with _lock:
+        items = [x for x in _read_creators() if x.get("name", "").lower() != name.lower()]
+        items.append(entry)
+        items.sort(key=lambda x: x["name"].lower())
+        tmp = CREATORS.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"creators": items}, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(CREATORS)
+    return entry
+
+
+# ------------------------------------------------------------------ re-render one clip
+
+_rendering: set[str] = set()
+
+
+@app.post("/api/jobs/{jid}/clips/{idx}/render")
+def rerender_clip(jid: str, idx: int, body: dict = Body(...)):
+    """Render one clip again with a new narration line (or none). Blocks ~1 minute."""
+    job = load_job(jid)
+    if job.get("status") != "done":
+        raise HTTPException(409, "job is not finished")
+    text = str(body.get("voiceover", "")).strip()
+    if len(text) > 200 or any(ord(ch) < 32 for ch in text):
+        raise HTTPException(400, "narration: one line, at most 200 characters")
+    voice = str(body.get("vo_voice") or "am_fenrir")
+    if voice not in CHOICE["vo_voice"]:
+        raise HTTPException(400, "unknown voice")
+    key = f"{jid}/{idx}"
+    with _lock:
+        if key in _rendering:
+            raise HTTPException(409, "this clip is already rendering")
+        _rendering.add(key)
+    try:
+        outdir = _job_path(jid) / job["result"]
+        cmd = [sys.executable, "-u", "-m", "autoclip.rerender", str(outdir), str(idx),
+               "--voiceover", text, "--vo-voice", voice, "--",
+               job["input"], "-o", str(_job_path(jid) / "out"), "--cache-dir", str(CACHE)] + job["args"]
+        r = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                           errors="replace", timeout=900, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        with open(_job_path(jid) / "log.txt", "a", encoding="utf-8") as f:
+            f.write(f"\n--- re-render clip {idx + 1} ---\n{r.stdout}")
+        if r.returncode != 0:
+            tail = [l for l in r.stdout.strip().splitlines() if l.strip()][-3:]
+            raise HTTPException(500, "render failed: " + " | ".join(tail))
+        (_job_path(jid) / f"clips_{jid}.zip").unlink(missing_ok=True)   # rebuilt on next download
+        d = json.loads((outdir / "clips.json").read_text(encoding="utf-8"))
+        c = d["clips"][idx]
+        c["url"] = f"/files/{jid}/{c['file']}?v={int(time.time())}"
+        return c
+    finally:
+        with _lock:
+            _rendering.discard(key)
+
+
+# ------------------------------------------------------------------ posting / takedown log
+
+def _load_status(jid: str) -> dict:
+    p = _job_path(jid) / "status.json"
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+@app.put("/api/jobs/{jid}/clips/{idx}")
+async def update_clip_status(jid: str, idx: int, body: dict = Body(...)):
+    job = load_job(jid)
+    if job.get("status") != "done":
+        raise HTTPException(409, "job is not finished")
+    posted = [u.strip() for u in body.get("posted", []) if isinstance(u, str) and u.strip()]
+    if len(posted) > 20 or any(not re.fullmatch(r"https?://\S{4,500}", u) for u in posted):
+        raise HTTPException(400, "posted links must be http(s) links, one per line")
+    comment = str(body.get("commentary", ""))[:1000]
+    with _lock:
+        st = _load_status(jid)
+        cur = st.get(str(idx), {})
+        taken = bool(body.get("taken_down"))
+        cur.update({"posted": posted, "commentary": comment, "taken_down": taken,
+                    "updated": time.time()})
+        if taken and not cur.get("taken_down_at"):
+            cur["taken_down_at"] = time.time()
+        if not taken:
+            cur.pop("taken_down_at", None)
+        st[str(idx)] = cur
+        p = _job_path(jid) / "status.json"
+        p.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+    return cur
+
+
+@app.get("/api/posted")
+def posted_clips():
+    """Every clip that has been posted somewhere: the list to work from when a
+    creator's team asks for a takedown."""
+    out = []
+    for p in JOBS_DIR.glob("*/job.json"):
+        try:
+            job = json.loads(p.read_text(encoding="utf-8"))
+            if job.get("status") != "done":
+                continue
+            st = _load_status(job["id"])
+            if not st:
+                continue
+            d = json.loads((_job_path(job["id"]) / job["result"] / "clips.json").read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        cr = d.get("rights", {}).get("creator", {})
+        for k, s in st.items():
+            if not s.get("posted"):
+                continue
+            c = d["clips"][int(k)]
+            out.append({"job": job["id"], "idx": int(k), "title": c["title"],
+                        "creator": cr.get("name", ""), "handle": cr.get("handle", ""),
+                        "source": d["source"]["title"], "posted": s["posted"],
+                        "taken_down": s.get("taken_down", False),
+                        "taken_down_at": s.get("taken_down_at"), "updated": s.get("updated"),
+                        "url": f"/files/{job['id']}/{c['file']}"})
+    out.sort(key=lambda x: -(x.get("updated") or 0))
+    return out
 
 
 @app.exception_handler(HTTPException)

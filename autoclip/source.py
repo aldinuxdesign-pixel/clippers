@@ -15,6 +15,9 @@ class Source:
     title: str
     channel: str = ""
     channel_id: str = ""
+    handle: str = ""                               # uploader @handle, e.g. @SpeedUniverse
+    channel_url: str = ""
+    tags: list = field(default_factory=list)
     url: str = ""
     video_id: str = ""
     duration: float = 0.0
@@ -85,7 +88,7 @@ def _download(url: str, cache_root: Path, args) -> Source:
 
     if info_path.exists() and videos:
         log(f"Using cached download in {work}")
-        info = json.loads(info_path.read_text())
+        info = json.loads(info_path.read_text(encoding="utf-8"))
     else:
         h = args.max_height
         langs = [args.lang, f"{args.lang}-orig"] if args.lang else ["id", "en", ".*-orig"]
@@ -128,6 +131,9 @@ def _download(url: str, cache_root: Path, args) -> Source:
     return Source(
         video=video, title=info.get("title") or vid, channel=info.get("channel") or
         info.get("uploader") or "", channel_id=info.get("channel_id") or "",
+        handle=info.get("uploader_id") if str(info.get("uploader_id") or "").startswith("@") else "",
+        channel_url=info.get("uploader_url") or info.get("channel_url") or "",
+        tags=info.get("tags") or [],
         url=info.get("webpage_url") or url, video_id=info.get("id") or vid,
         duration=float(info.get("duration") or dur), license=info.get("license") or "",
         heatmap=info.get("heatmap") or [], captions=pick, width=w, height=h, has_audio=aud)
