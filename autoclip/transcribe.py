@@ -99,7 +99,7 @@ def words_from_whisper(video: Path, args) -> tuple[list[Word], str]:
 def get_words(source, workdir: Path, args) -> tuple[list[Word], str]:
     cache = workdir / f"transcript_{args.transcriber}_{args.whisper_model}_{args.lang or 'auto'}.json"
     if cache.exists():
-        d = json.loads(cache.read_text())
+        d = json.loads(cache.read_text(encoding="utf-8"))
         log(f"Using cached transcript ({len(d['words'])} words)")
         return [Word(**w) for w in d["words"]], d["language"]
 
@@ -124,7 +124,7 @@ def get_words(source, workdir: Path, args) -> tuple[list[Word], str]:
 
     if not words:
         raise SystemExit("error: no speech found in this video")
-    cache.write_text(json.dumps({"language": lang, "words": [w.__dict__ for w in words]}))
+    cache.write_text(json.dumps({"language": lang, "words": [w.__dict__ for w in words]}), encoding="utf-8")
     return words, lang
 
 

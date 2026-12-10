@@ -85,7 +85,7 @@ def _download(url: str, cache_root: Path, args) -> Source:
 
     if info_path.exists() and videos:
         log(f"Using cached download in {work}")
-        info = json.loads(info_path.read_text())
+        info = json.loads(info_path.read_text(encoding="utf-8"))
     else:
         h = args.max_height
         langs = [args.lang, f"{args.lang}-orig"] if args.lang else ["id", "en", ".*-orig"]
@@ -111,7 +111,7 @@ def _download(url: str, cache_root: Path, args) -> Source:
                             "--cookies-from-browser chrome (or firefox/edge/safari).")
                 die(msg.split("ERROR: ", 1)[-1].split(" Use --cookies")[0] + hint)
             info = ydl.sanitize_info(info)
-        info_path.write_text(json.dumps(info))
+        info_path.write_text(json.dumps(info), encoding="utf-8")
         videos = [v for v in sorted(work.glob("video.*")) if v.suffix in (".mp4", ".mkv", ".webm")]
         if not videos:
             die("download finished but no video file was found")

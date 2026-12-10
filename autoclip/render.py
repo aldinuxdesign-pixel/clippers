@@ -250,6 +250,12 @@ def punch_times(words: list[Word], clip: Clip, loud: np.ndarray | None, dur: flo
 
 # ------------------------------------------------------------------ render
 
+def _ff_path(p) -> str:
+    """Path inside an ffmpeg filter option: forward slashes, escaped ':' and quotes
+    (Windows drive letters like C: would otherwise split the option)."""
+    return str(Path(p).resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+
+
 def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
                 loud_all: np.ndarray | None, hype: list[str], args) -> dict:
     dur = clip.duration
@@ -283,8 +289,7 @@ def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
         terms = "+".join(f"between(it\\,{t - 0.05:.2f}\\,{t + 1.3:.2f})" for t in punches)
         vf.append(f"zoompan=z='1+{args.zoom_amount}*({terms})':"
                   f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS}")
-    ass_arg = str(ass_path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
-    vf.append(f"ass='{ass_arg}':fontsdir='{str(FONTS_DIR)}'")
+    vf.append(f"ass='{_ff_path(ass_path)}':fontsdir='{_ff_path(FONTS_DIR)}'")
     if not args.no_progress:
         vf.append(f"drawbox=x=0:y=ih-12:w='iw*t/{dur:.3f}':h=12:color={args.highlight}@0.9:t=fill")
     vf.append(f"fade=t=in:st=0:d=0.25,fade=t=out:st={max(0, dur - 0.35):.3f}:d=0.35")

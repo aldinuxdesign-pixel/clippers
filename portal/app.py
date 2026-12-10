@@ -55,13 +55,13 @@ def load_job(jid: str) -> dict:
     p = _job_path(jid) / "job.json"
     if not p.exists():
         raise HTTPException(404, "job not found")
-    return json.loads(p.read_text())
+    return json.loads(p.read_text(encoding="utf-8"))
 
 
 def save_job(job: dict) -> None:
     p = _job_path(job["id"]) / "job.json"
     tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(job, ensure_ascii=False))
+    tmp.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)
 
 
@@ -158,7 +158,7 @@ def run_job(jid: str) -> None:
     update_job(jid, status="running", started=time.time(), stage=0,
                stage_label="Menyiapkan", progress=1)
     log = open(jdir / "log.txt", "a", encoding="utf-8")
-    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     popen_kw = {"start_new_session": True} if os.name != "nt" else {}
     proc = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace", env=env, **popen_kw)
@@ -208,7 +208,7 @@ def _recover() -> None:
     """On start: jobs that were running when the portal stopped are marked failed;
     queued ones are queued again."""
     for p in sorted(JOBS_DIR.glob("*/job.json"), key=lambda p: p.stat().st_mtime):
-        job = json.loads(p.read_text())
+        job = json.loads(p.read_text(encoding="utf-8"))
         if job["status"] == "running":
             job.update(status="failed", error="portal was restarted while this job ran")
             save_job(job)
@@ -285,7 +285,7 @@ def list_jobs():
     jobs = []
     for p in JOBS_DIR.glob("*/job.json"):
         try:
-            j = json.loads(p.read_text())
+            j = json.loads(p.read_text(encoding="utf-8"))
         except Exception:
             continue
         j.update(_result_summary(j))
@@ -299,7 +299,7 @@ def _result_summary(job: dict) -> dict:
         return {}
     cj = _job_path(job["id"]) / job["result"] / "clips.json"
     try:
-        d = json.loads(cj.read_text())
+        d = json.loads(cj.read_text(encoding="utf-8"))
         return {"title": d["source"]["title"], "n_clips": len(d["clips"])}
     except Exception:
         return {}
@@ -311,7 +311,7 @@ def get_job(jid: str, log_lines: int = 60):
     lp = _job_path(jid) / "log.txt"
     job["log"] = lp.read_text(encoding="utf-8").splitlines()[-log_lines:] if lp.exists() else []
     if job["status"] == "done":
-        d = json.loads((_job_path(jid) / job["result"] / "clips.json").read_text())
+        d = json.loads((_job_path(jid) / job["result"] / "clips.json").read_text(encoding="utf-8"))
         base = f"/files/{jid}/"
         for c in d["clips"]:
             c["url"] = base + c["file"]
