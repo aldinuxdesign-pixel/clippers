@@ -165,6 +165,8 @@ function homeView(){
           <div><label class="f">Transkripsi</label><select id="transcriber"><option value="auto">Otomatis</option><option value="whisper">Whisper (akurat)</option><option value="captions">Caption YouTube (cepat)</option></select></div>
           <div><label class="f">Model Whisper</label><select id="whisper_model"><option>tiny</option><option>base</option><option selected>small</option><option>medium</option><option>large-v3</option></select></div>
         </div>
+        <label class="f">Perangkat transkripsi</label>
+        <select id="device"><option value="auto">Otomatis (GPU NVIDIA jika siap)</option><option value="cpu">CPU</option><option value="cuda">GPU NVIDIA</option></select>
         <label class="f">Login YouTube dari browser (jika diminta "bukan bot")</label>
         <select id="cookies"><option value="">Tidak</option><option>chrome</option><option>firefox</option><option>edge</option><option>safari</option><option>brave</option></select>
       </details>
@@ -207,7 +209,7 @@ async function submit(){
     highlight:$("#highlight").value, no_hook:!$("#e_hook").checked, no_zoom:!$("#e_zoom").checked,
     no_progress:!$("#e_progress").checked, no_credit:!$("#e_credit").checked, no_uppercase:!$("#e_upper").checked,
     no_captions:!$("#e_captions").checked, no_ai:!$("#use_ai").checked, out_lang:$("#out_lang").value.trim(),
-    transcriber:$("#transcriber").value, whisper_model:$("#whisper_model").value, cookies_from_browser:$("#cookies").value,
+    transcriber:$("#transcriber").value, whisper_model:$("#whisper_model").value, device:$("#device").value, cookies_from_browser:$("#cookies").value,
   };
   if(opts.min_clips>opts.max_clips){ $("#err").textContent="Jumlah minimal tidak boleh lebih dari maksimal."; return; }
   if(opts.min_len>=opts.max_len){ $("#err").textContent="Durasi minimal harus lebih kecil dari maksimal."; return; }
@@ -256,6 +258,8 @@ function friendlyError(e){
     return "Video tidak bisa diakses (dihapus, privat, atau khusus member).";
   if (/no speech|no captions/i.test(e))
     return "Tidak ada ucapan atau caption yang bisa ditranskrip di video ini.";
+  if (/cublas|cudnn|cuda/i.test(e))
+    return "Library GPU NVIDIA belum terpasang. Pilih Perangkat transkripsi: CPU di Pengaturan lanjutan, atau pasang library GPU (lihat README).";
   if (/API key was rejected/i.test(e))
     return "API key Claude ditolak. Periksa ANTHROPIC_API_KEY, atau matikan Claude AI di Pengaturan lanjutan.";
   return e;

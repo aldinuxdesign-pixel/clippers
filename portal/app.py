@@ -78,7 +78,7 @@ NUM = {"min_clips": (1, 30), "max_clips": (1, 30), "min_len": (5, 180),
        "max_len": (10, 300), "ideal_len": (5, 240), "words_per_line": (1, 6),
        "zoom_amount": (0, 0.4)}
 CHOICE = {"layout": {"auto", "face", "blur", "center"}, "style": {"bold", "clean", "minimal"},
-          "transcriber": {"auto", "whisper", "captions"},
+          "transcriber": {"auto", "whisper", "captions"}, "device": {"auto", "cpu", "cuda"},
           "whisper_model": {"tiny", "base", "small", "medium", "large-v3"}}
 FLAGS = {"no_ai", "no_hook", "no_zoom", "no_progress", "no_credit", "no_captions",
          "no_uppercase"}

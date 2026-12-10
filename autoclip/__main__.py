@@ -42,6 +42,8 @@ def parse_args(argv=None):
     g.add_argument("--lang", help="spoken language code, e.g. id or en (auto-detect)")
     g.add_argument("--transcriber", choices=["auto", "whisper", "captions"], default="auto",
                    help="whisper = accurate, captions = fast YouTube captions (auto)")
+    g.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto",
+                   help="where Whisper runs: auto uses an NVIDIA GPU if its libraries work")
     g.add_argument("--whisper-model", default="small",
                    help="tiny/base/small/medium/large-v3 (small)")
 

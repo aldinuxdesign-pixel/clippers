@@ -99,6 +99,7 @@ python -m autoclip podcast.mp4 --layout blur --style clean
 | `--lang id` | Bahasa yang diucapkan (lebih cepat dan akurat daripada deteksi otomatis) |
 | `--transcriber captions` | Pakai caption YouTube (cepat) daripada Whisper (akurat) |
 | `--whisper-model medium` | Model lebih besar = lebih akurat, lebih lambat |
+| `--device auto/cpu/cuda` | Tempat Whisper berjalan (auto = GPU NVIDIA kalau siap) |
 | `--layout auto/face/blur/center` | Cara mengubah ke vertikal |
 | `--style bold/clean/minimal` | Gaya caption |
 | `--highlight FFD60A` | Warna kata aktif (hex) |
@@ -111,6 +112,17 @@ python -m autoclip podcast.mp4 --layout blur --style clean
 video 10 menit butuh sekitar 2–3 menit (video 1 jam ±15–20 menit; dengan GPU
 NVIDIA jauh lebih cepat). Transkrip disimpan di `output/.cache`, jadi menjalankan
 ulang video yang sama hanya mengulang pemilihan dan render. Render ±20 detik per klip.
+
+**Pakai GPU NVIDIA (opsional, transkripsi jauh lebih cepat):** tanpa langkah
+ini tool otomatis memakai CPU. Untuk memakai GPU, pasang library CUDA ke
+virtual environment portal (sekali saja), lalu jalankan ulang portal:
+
+```bash
+.venv\Scripts\python -m pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
+```
+
+(Di macOS/Linux: `.venv/bin/python -m pip install ...`.) Driver NVIDIA-nya harus
+cukup baru untuk CUDA 12. Log job akan menulis `on CUDA` kalau GPU dipakai.
 
 **Biaya AI (perkiraan):** satu video 1 jam sekitar US$0,10–0,50 dengan
 `claude-opus-5-5`.

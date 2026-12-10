@@ -63,28 +63,72 @@ def words_from_captions(text: str) -> list[Word]:
     return words
 
 
-def words_from_whisper(video: Path, args) -> tuple[list[Word], str]:
-    from faster_whisper import WhisperModel
-    log(f"Transcribing with Whisper '{args.whisper_model}' (this is the slow step; "
-        f"a GPU makes it much faster)...")
+GPU_HELP = ("To use an NVIDIA GPU, install its libraries into this environment: "
+            "pip install nvidia-cublas-cu12 \"nvidia-cudnn-cu12==9.*\"")
+
+
+def _add_nvidia_lib_paths() -> None:
+    """Make CUDA libraries installed with pip (nvidia-cublas-cu12, nvidia-cudnn-cu12)
+    findable. On Windows they live in site-packages/nvidia/*/bin, which is not on PATH."""
+    import glob
+    import os
+    import site
+    dirs = []
+    for sp in site.getsitepackages() + [site.getusersitepackages()]:
+        dirs += glob.glob(os.path.join(sp, "nvidia", "*", "bin" if os.name == "nt" else "lib"))
+    for d in dirs:
+        os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+        if os.name == "nt":
+            try:
+                os.add_dll_directory(d)
+            except (OSError, AttributeError):
+                pass
+
+
+def _cuda_libs_ok() -> tuple[bool, str]:
+    """Check that the CUDA libraries Whisper needs can actually be loaded. A missing
+    cuDNN can kill the process outright later, so we check before using the GPU."""
+    import ctypes
+    import os
+    names = (["cublas64_12.dll", "cudnn_ops64_9.dll"] if os.name == "nt"
+             else ["libcublas.so.12", "libcudnn_ops.so.9"])
+    for n in names:
+        try:
+            (ctypes.WinDLL if os.name == "nt" else ctypes.CDLL)(n)
+        except OSError:
+            return False, n
+    return True, ""
+
+
+def pick_device(pref: str) -> str:
+    if pref == "cpu":
+        return "cpu"
     try:
         import ctranslate2
-        gpu = ctranslate2.get_cuda_device_count() > 0
+        has_gpu = ctranslate2.get_cuda_device_count() > 0
     except Exception:
-        gpu = False
-    model = WhisperModel(args.whisper_model, device="cuda" if gpu else "cpu",
-                         compute_type="float16" if gpu else "int8")
-    # decode audio with ffmpeg ourselves (avoids PyAV version problems)
-    import subprocess
-    import numpy as np
-    pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-vn", "-ac", "1",
-                          "-ar", "16000", "-f", "f32le", "-"], stdout=subprocess.PIPE).stdout
-    audio = np.frombuffer(pcm, dtype=np.float32)
+        has_gpu = False
+    if not has_gpu:
+        if pref == "cuda":
+            log("No NVIDIA GPU found; using CPU.")
+        return "cpu"
+    _add_nvidia_lib_paths()
+    ok, missing = _cuda_libs_ok()
+    if not ok:
+        log(f"NVIDIA GPU found, but {missing} is missing; using CPU (slower). {GPU_HELP}")
+        return "cpu"
+    return "cuda"
+
+
+def _whisper_run(audio, device: str, args) -> tuple[list[Word], str]:
+    from faster_whisper import WhisperModel
+    model = WhisperModel(args.whisper_model, device=device,
+                         compute_type="float16" if device == "cuda" else "int8")
     segments, info = model.transcribe(audio, language=args.lang, word_timestamps=True,
                                       vad_filter=True, beam_size=5)
     words: list[Word] = []
     last = -1
-    for seg in segments:
+    for seg in segments:          # the real work happens while iterating
         for w in seg.words or []:
             txt = w.word.strip()
             if txt:
@@ -94,6 +138,26 @@ def words_from_whisper(video: Path, args) -> tuple[list[Word], str]:
             log(f"  ...{pct}%")
             last = pct
     return words, info.language
+
+
+def words_from_whisper(video: Path, args) -> tuple[list[Word], str]:
+    import subprocess
+    import numpy as np
+    device = pick_device(getattr(args, "device", "auto"))
+    log(f"Transcribing with Whisper '{args.whisper_model}' on {device.upper()}"
+        + (" (the slow step)..." if device == "cpu" else "..."))
+    # decode audio with ffmpeg ourselves (avoids PyAV version problems)
+    pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-vn", "-ac", "1",
+                          "-ar", "16000", "-f", "f32le", "-"], stdout=subprocess.PIPE).stdout
+    audio = np.frombuffer(pcm, dtype=np.float32)
+    if device == "cuda":
+        try:
+            return _whisper_run(audio, "cuda", args)
+        except RuntimeError as e:
+            if not re.search(r"cublas|cudnn|cuda|libcu|out of memory", str(e), re.I):
+                raise
+            log(f"GPU transcription failed ({e}); retrying on CPU. {GPU_HELP}")
+    return _whisper_run(audio, "cpu", args)
 
 
 def get_words(source, workdir: Path, args) -> tuple[list[Word], str]:
