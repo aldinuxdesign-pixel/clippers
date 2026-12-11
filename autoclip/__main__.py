@@ -177,6 +177,7 @@ def parse_args(argv=None):
         if a.layout in ("auto", "split", "face"):
             a.layout = "fill"
         a.no_effects = True
+        a.no_zoom = True            # a steady camera: no punch-in zooms
         a.any_mood = True
         a.allow_score = True
     return a

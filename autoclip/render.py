@@ -18,6 +18,7 @@ from .common import Clip, Word, log, run
 W, H, FPS = 1080, 1920, 30
 FONTS_DIR = Path(__file__).parent / "fonts"
 FILL_BOTTOM_TRIM = 0.12     # layout fill: share of the picture's bottom left out
+FILL_MIN_FIT = 0.85         # layout fill: below this share of face moments fitting, show the whole frame
 
 
 # ------------------------------------------------------------------ reframe
@@ -74,16 +75,131 @@ def active_area(video: Path, start: float, dur: float, src_w: int, src_h: int):
     return y, h
 
 
-def track_subject(video: Path, start: float, dur: float, src_w: int, area_y: int,
-                  area_h: int, sample_fps: float = 3.0):
-    """[(t, x_center 0..1 or None)]: the biggest face, or else where things move.
-    For full-screen 9:16 of cinematic footage, where not every shot has a face."""
+def _face_cascades():
     try:
         import cv2
-        cascade = cv2.CascadeClassifier(cv2.data.haarcascades +
-                                        "haarcascade_frontalface_default.xml")
+        d = cv2.data.haarcascades
+        front = cv2.CascadeClassifier(d + "haarcascade_frontalface_default.xml")
+        side = cv2.CascadeClassifier(d + "haarcascade_profileface.xml")
+        return cv2, front, side
     except (ImportError, AttributeError):
-        cascade = None
+        return None, None, None
+
+
+def _faces_in(cv2, front, side, f) -> list[tuple[float, float]]:
+    """Horizontal extents (x0, x1) of the faces in a grey frame, front and side views,
+    in pixels of that frame. Small background faces are left out."""
+    sw = f.shape[1]
+    mins = (max(14, sw // 30),) * 2
+    boxes = [tuple(b) for b in front.detectMultiScale(f, 1.1, 5, minSize=mins)]
+    boxes += [tuple(b) for b in side.detectMultiScale(f, 1.1, 5, minSize=mins)]
+    flipped = f[:, ::-1].copy()
+    boxes += [(sw - x - w, y, w, h) for x, y, w, h in
+              side.detectMultiScale(flipped, 1.1, 5, minSize=mins)]
+    if not boxes:
+        return []
+    fh = f.shape[0]
+    boxes = [b for b in boxes if b[3] <= fh * 0.8]     # nothing fills the whole height
+    if not boxes:
+        return []
+    big = max(w for _, _, w, _ in boxes)
+    spans = sorted((x, x + w) for x, _, w, _ in boxes if w >= big * 0.3)
+    merged = [list(spans[0])]
+    for a, b in spans[1:]:
+        # the same face found twice (front and side view): boxes mostly overlapping
+        ov = merged[-1][1] - a
+        if ov > 0.5 * min(b - a, merged[-1][1] - merged[-1][0]):
+            merged[-1] = [min(merged[-1][0], a), max(merged[-1][1], b)]
+        else:
+            merged.append([a, b])
+    return [(a, b) for a, b in merged]
+
+
+def _shot_cuts(video: Path, start: float, dur: float) -> list[float]:
+    """Times (from the clip start) where the shot changes. ffmpeg's scene score is low
+    in dark footage (cutscenes often are), so a cut is a score that stands out from
+    the frames around it rather than one fixed threshold."""
+    p = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-ss", f"{start:.3f}",
+                        "-t", f"{dur:.3f}", "-i", str(video), "-an", "-vf",
+                        "fps=15,scale=160:-2,select='gte(scene,0)',"
+                        "metadata=print:key=lavfi.scene_score", "-f", "null", "-"],
+                       stderr=subprocess.PIPE, text=True, errors="replace")
+    import re
+    ts, sc, t = [], [], None
+    for line in p.stderr.splitlines():
+        m = re.search(r"pts_time:([\d.]+)", line)
+        if m:
+            t = float(m.group(1))
+            continue
+        m = re.search(r"scene_score=([\d.]+)", line)
+        if m and t is not None:
+            ts.append(t)
+            sc.append(float(m.group(1)))
+    if len(sc) < 5:
+        return []
+    sc = np.array(sc)
+    cuts = []
+    for i in range(1, len(sc)):
+        around = np.concatenate([sc[max(0, i - 15):i], sc[i + 1:i + 16]])
+        base = float(np.median(around)) if len(around) else 0.0
+        local_max = sc[i] >= sc[max(0, i - 4):i + 5].max()
+        if sc[i] > 0.06 and sc[i] > 4 * base + 0.03 and local_max:
+            if 0.3 < ts[i] < dur - 0.3 and (not cuts or ts[i] - cuts[-1] > 0.4):
+                cuts.append(round(ts[i], 3))
+    return cuts
+
+
+# interval sets: sorted lists of (lo, hi)
+def _iv_and(a, b):
+    out = [(max(x0, y0), min(x1, y1)) for x0, x1 in a for y0, y1 in b]
+    return sorted((lo, hi) for lo, hi in out if lo <= hi)
+
+
+def _iv_near(ivs, x):
+    """The point of the set closest to x (None if the set is empty)."""
+    best = None
+    for lo, hi in ivs:
+        y = min(max(x, lo), hi)
+        if best is None or abs(y - x) < abs(best - x):
+            best = y
+    return best
+
+
+def _window_options(faces, cw: float, xmax: float):
+    """Where the window's left edge may go so that the biggest face is whole and every
+    other face is either whole inside or wholly outside: never cut in half.
+    Returns (allowed interval set, preferred x)."""
+    main = max(faces, key=lambda f: f[1] - f[0])
+    allowed = [(max(0.0, main[1] - cw), min(xmax, main[0]))]
+    if allowed[0][0] > allowed[0][1]:
+        # a close-up: the face (with its margin) is as wide as the frame; centre it
+        c = min(max((main[0] + main[1]) / 2 - cw / 2, 0.0), xmax)
+        slack = cw * 0.04
+        return [(max(0.0, c - slack), min(xmax, c + slack))], c
+    for f in faces:
+        if f is main:
+            continue
+        ok = [(0.0, min(xmax, f[0] - cw)),         # face right of the window
+              (max(0.0, f[1]), xmax),              # face left of the window
+              (max(0.0, f[1] - cw), min(xmax, f[0]))]   # face inside it
+        allowed = _iv_and(allowed, [(lo, hi) for lo, hi in ok if lo <= hi])
+    L, R = min(f[0] for f in faces), max(f[1] for f in faces)
+    if R - L <= cw:                                 # everyone fits: frame them all
+        pref = (L + R) / 2 - cw / 2
+    else:                                           # else centre the main face
+        pref = (main[0] + main[1]) / 2 - cw / 2
+    return allowed, min(max(pref, 0.0), xmax)
+
+
+def plan_fill(video: Path, start: float, dur: float, src_w: int, area_y: int, area_h: int,
+              cw: int, sample_fps: float = 4.0) -> dict:
+    """Where a full-height 9:16 window (width cw) sits over time, like a camera
+    operator would place it: the main face whole, no face cut in half, everyone in
+    when they fit; the window still for a whole shot when it can be, else a slow
+    pan; it only jumps at a cut. No zooming.
+    Returns {"path": [(t, x_left)], "fit": share of face moments framed cleanly,
+    "cuts": n}."""
+    cv2, front, side = _face_cascades()
     sw = 480
     sh = int(round(area_h * sw / src_w / 2) * 2)
     p = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}",
@@ -93,26 +209,152 @@ def track_subject(video: Path, start: float, dur: float, src_w: int, area_y: int
     frames = np.frombuffer(p.stdout, dtype=np.uint8)
     n = len(frames) // (sw * sh)
     frames = frames[: n * sw * sh].reshape(n, sh, sw)
+    k = src_w / sw
+    xmax = float(src_w - cw)
     cols = np.arange(sw, dtype=np.float32)
-    out, prev = [], None
-    for i, f in enumerate(frames):
-        x = None
-        if cascade is not None:
-            faces = cascade.detectMultiScale(f, scaleFactor=1.1, minNeighbors=5,
-                                             minSize=(max(16, sw // 25),) * 2)
-            if len(faces):
-                fx, fy, fw, fh = max(faces, key=lambda r: r[2] * r[3])
-                x = (fx + fw / 2) / sw
-        if x is None and prev is not None:
+    anywhere = [(0.0, xmax)]
+
+    need, prefer, faced, clean, prev = [], [], [], [], None
+    for f in frames:
+        faces = _faces_in(cv2, front, side, f) if cv2 is not None else []
+        ivs, pref = anywhere, None
+        if faces:
+            # room around each face for hair, ears and a bit of shoulder
+            faces = [((a - m) * k, (b + m) * k) for a, b in faces
+                     for m in [max(0.0, min(0.3 * (b - a), (cw / k - (b - a)) / 2))]]
+            ivs, pref = _window_options(faces, cw, xmax)
+            faced.append(True)
+            clean.append(bool(ivs))
+        elif prev is not None:
             diff = np.abs(f.astype(np.int16) - prev.astype(np.int16))
-            # skip hard cuts (everything changes) and still shots (nothing does)
             if 4 < diff.mean() < 60:
-                e = diff.sum(axis=0).astype(np.float32)
-                e = np.convolve(e, np.ones(31) / 31, mode="same")
-                x = float((e * cols).sum() / max(e.sum(), 1) / sw)
-        out.append((i / sample_fps, x))
+                e = np.convolve(diff.sum(axis=0).astype(np.float32), np.ones(31) / 31, "same")
+                m = float((e * cols).sum() / max(e.sum(), 1)) * k
+                lo = min(max(m - cw * 0.75, 0.0), xmax)       # action in the middle half
+                ivs = [(lo, max(min(m - cw * 0.25, xmax), lo))]
+                pref = min(max(m - cw / 2, 0.0), xmax)
+            faced.append(False)
+        else:
+            faced.append(False)
+        need.append(ivs)
+        prefer.append(pref)
         prev = f
+    if not need:
+        return {"path": [(0.0, xmax / 2)], "fit": 1.0, "cuts": 0}
+
+    cuts = _shot_cuts(video, start, dur)
+    times = [i / sample_fps for i in range(len(need))]
+    bounds = [0.0] + cuts + [dur + 1]
+    path: list[tuple[float, float]] = []
+    step = cw * 0.35 / sample_fps                       # a pan moves 35% of the width a second
+    for s0, s1 in zip(bounds, bounds[1:]):
+        idx = [i for i, t in enumerate(times) if s0 <= t < s1]
+        if not idx:
+            continue
+        prefs = [prefer[i] for i in idx if prefer[i] is not None]
+        want = float(np.median(prefs)) if prefs else (path[-1][1] if path else xmax / 2)
+        # faces are the hard rule; where things move only says where to aim
+        hard = [i for i in idx if faced[i] and need[i]]
+        both = anywhere
+        for i in hard:
+            both = _iv_and(both, need[i])
+        drop = 0
+        while not both and drop < len(hard) * 0.15:     # a stray detection or two
+            drop += 1
+            keep = sorted(hard, key=lambda i: abs((_iv_near(need[i], want)) - want))
+            both = anywhere
+            for i in keep[:len(keep) - drop]:
+                both = _iv_and(both, need[i])
+        if both:                                        # one framing holds the whole shot
+            pts = [(s0, _iv_near(both, want))]
+        else:                                           # hold still; pan only when a face
+            x = _iv_near(need[hard[0]], want)           # would be cut, then hold again
+            pts = [(s0, x)]
+            for i in hard:
+                if any(lo - 1 <= x <= hi + 1 for lo, hi in need[i]):
+                    continue
+                tgt = _iv_near(need[i], x)
+                if abs(tgt - x) < cw * 0.03:            # a few pixels: not worth a move
+                    continue
+                t0 = max(s0, times[i] - 0.25, pts[-1][0])   # a little before it is needed
+                t1 = t0 + abs(tgt - x) / (step * sample_fps)
+                if t1 > s1 - 0.02:
+                    continue                            # no time for a calm pan before the cut
+                pts += [(t0, x), (t1, tgt)]
+                x = tgt
+        if path and s0 > 0:                            # cut: hold the old framing up to it
+            path.append((max(path[-1][0], s0 - 0.001), path[-1][1]))
+        path += pts
+    face_n = sum(faced)
+    return {"path": path, "fit": (sum(clean) / face_n) if face_n else 1.0,
+            "cuts": len(cuts)}
+
+
+def _simplify(path, tol: float = 3.0, limit: int = 90):
+    """Fewer points on the same path (straight stretches become one segment)."""
+    def rdp(pts, tol):
+        if len(pts) < 3:
+            return pts
+        (t0, x0), (t1, x1) = pts[0], pts[-1]
+        best, bi = -1.0, 0
+        for i in range(1, len(pts) - 1):
+            t, x = pts[i]
+            exp = x0 + (x1 - x0) * (t - t0) / (t1 - t0) if t1 > t0 else x0
+            if abs(x - exp) > best:
+                best, bi = abs(x - exp), i
+        if best <= tol:
+            return [pts[0], pts[-1]]
+        return rdp(pts[:bi + 1], tol)[:-1] + rdp(pts[bi:], tol)
+    out = rdp(path, tol)
+    while len(out) > limit:
+        tol *= 1.6
+        out = rdp(path, tol)
     return out
+
+
+def shift_path(path, offset: float, length: float):
+    """The window path for a sub-range [offset, offset+length] of the clip."""
+    def at(t):
+        if t <= path[0][0]:
+            return path[0][1]
+        for (t0, x0), (t1, x1) in zip(path, path[1:]):
+            if t0 <= t <= t1:
+                return x0 + (x1 - x0) * (t - t0) / (t1 - t0) if t1 > t0 else x1
+        return path[-1][1]
+    return [(0.0, at(offset))] + [(t - offset, x) for t, x in path
+                                  if offset < t < offset + length]
+
+
+def path_expr(path) -> str:
+    """ffmpeg expression for x at time t, following the path (linear in between).
+    A balanced tree of if()s: a long path nested one by one is too deep for ffmpeg."""
+    segs = []
+    for (t0, x0), (t1, x1) in zip(path, path[1:]):
+        if t1 - t0 < 1e-6:
+            continue
+        if abs(x1 - x0) < 0.5:
+            segs.append((t1, f"{x0:.1f}"))
+        else:
+            segs.append((t1, f"{x0:.1f}+({x1 - x0:.1f})*(t-{t0:.3f})/{t1 - t0:.3f}"))
+    last = f"{path[-1][1]:.1f}"
+
+    def tree(lo, hi):                     # segments lo..hi-1, then `last` after them
+        if lo >= hi:
+            return last
+        if hi - lo == 1:
+            return f"if(lt(t\\,{segs[lo][0]:.3f})\\,{segs[lo][1]}\\,{last})"
+        mid = (lo + hi) // 2
+        # t before the end of segment mid-1: look left, else right
+        return (f"if(lt(t\\,{segs[mid - 1][0]:.3f})\\,{tree_left(lo, mid)}\\,"
+                f"{tree(mid, hi)})")
+
+    def tree_left(lo, hi):                # t is known to be < end of segment hi-1
+        if hi - lo == 1:
+            return segs[lo][1]
+        mid = (lo + hi) // 2
+        return (f"if(lt(t\\,{segs[mid - 1][0]:.3f})\\,{tree_left(lo, mid)}\\,"
+                f"{tree_left(mid, hi)})")
+    return tree(0, len(segs))
 
 
 def camera_holds(samples, jump: float = 0.08, settle: int = 3, max_segments: int = 40):
@@ -147,6 +389,14 @@ def camera_holds(samples, jump: float = 0.08, settle: int = 3, max_segments: int
     return clean[:max_segments]
 
 
+def fill_size(area_h: int) -> tuple[int, int]:
+    """(height, width) of the 9:16 window over a picture area_h tall. Games burn
+    their own subtitles into the bottom; a 9:16 crop would leave half-lines of them
+    (and our captions say the same), so that strip is left out."""
+    ah = int(area_h * (1 - FILL_BOTTOM_TRIM)) // 2 * 2
+    return ah, int(ah * 9 / 16) // 2 * 2
+
+
 def reframe_filter(layout: str, src_w: int, src_h: int, holds, inp: str = "0:v",
                    out: str = "rf", area=None) -> str:
     """Filter chain from [inp] to a 1080x1920 stream labelled [out]."""
@@ -155,18 +405,10 @@ def reframe_filter(layout: str, src_w: int, src_h: int, holds, inp: str = "0:v",
                 f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[{out}]")
     cw = int(src_h * 9 / 16) // 2 * 2
     if layout == "fill":
-        # full-screen 9:16: cut off cinematic bars, then follow the subject
+        # full-screen 9:16 without cinematic bars; `holds` is the window path here
         ay, ah = area or (0, src_h)
-        # games burn their own subtitles into the bottom of the picture; a 9:16 crop
-        # would leave half-lines of them, and our captions say the same thing
-        ah = int(ah * (1 - FILL_BOTTOM_TRIM)) // 2 * 2
-        cw = int(ah * 9 / 16) // 2 * 2
-
-        def px(x):
-            return int(min(max(x * src_w - cw / 2, 0), src_w - cw))
-        expr = str(px(holds[-1][1])) if holds else str((src_w - cw) // 2)
-        for k in range(len(holds) - 2, -1, -1):
-            expr = f"if(lt(t\\,{holds[k + 1][0]:.2f})\\,{px(holds[k][1])}\\,{expr})"
+        ah, cw = fill_size(ah)
+        expr = path_expr(holds) if holds else str((src_w - cw) // 2)
         return (f"[{inp}]crop={cw}:{ah}:'{expr}':{ay},scale={W}:{H}:flags=lanczos,"
                 f"setsar=1[{out}]")
     if layout == "face" and holds:
@@ -624,11 +866,21 @@ def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
     area = None
     if layout == "fill" and not vertical_src:
         area = active_area(source.video, clip.start, main_len, source.width, source.height)
-        samples = track_subject(source.video, clip.start, main_len, source.width, *area)
-        coverage = sum(1 for _, x in samples if x is not None) / max(1, len(samples))
-        holds = camera_holds(samples, jump=0.12, settle=2)
         if area[1] < source.height:
             log(f"    cinematic bars cut off: picture is {source.width}x{area[1]}")
+        _, fw = fill_size(area[1])
+        plan = plan_fill(source.video, clip.start, main_len, source.width, area[0],
+                         fill_size(area[1])[0], fw)
+        coverage = plan["fit"]
+        if plan["fit"] < FILL_MIN_FIT:
+            # faces too far apart for a 9:16 window: show the whole frame rather than
+            # cut someone off (no zooming in and out within a clip)
+            log(f"    faces don't fit a 9:16 frame in {1 - plan['fit']:.0%} of the clip: "
+                "whole frame on a blurred background instead")
+            layout, area = "blur", None
+        else:
+            holds = plan["path"]
+            log(f"    9:16 camera: {plan['cuts']} shot changes, {len(holds)} framing points")
     elif layout == "fill":
         layout = "blur"
     if layout in ("auto", "face") and not vertical_src:
@@ -687,7 +939,9 @@ def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
         inputs += ["-ss", f"{bg_start:.3f}", "-t", f"{intro:.3f}", "-i", str(source.video)]
         inputs += ["-ss", f"{clip.start:.3f}", "-t", f"{main_len:.3f}", "-i", str(source.video)]
         inputs += ["-i", str(vo["wav"])]
-        chain.append(compose("0:v", "rh", shift_holds(holds, bg_start - clip.start, intro)))
+        chain.append(compose("0:v", "rh",
+                             (shift_path if layout == "fill" and holds else shift_holds)(
+                                 holds, bg_start - clip.start, intro)))
         chain.append(compose("1:v", "rm", holds, face_in))
         norm = f"fps={FPS},format=yuv420p,settb=AVTB"
         chain.append(f"[rh]{norm}[vh];[rm]{norm}[vm]")

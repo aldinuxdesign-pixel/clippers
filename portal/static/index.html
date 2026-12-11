@@ -251,6 +251,7 @@ function bindForm(){
     if(cs && ["auto","split","face"].includes(form.layout)) pick("layout","fill");
     if(!cs && form.layout==="fill") pick("layout","auto");
     $("#e_effects").checked = !cs; $("#e_effects").disabled = cs;
+    $("#e_zoom").checked = !cs; $("#e_zoom").disabled = cs;
     if(cs) $("#e_score").checked = true; $("#e_score").disabled = cs;
     $("#moods").style.opacity = cs ? .4 : 1;
     $("#content_note").textContent = cs
