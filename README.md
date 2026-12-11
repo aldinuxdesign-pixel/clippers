@@ -26,7 +26,7 @@ Masukkan link YouTube (atau file video), lalu tool ini otomatis:
 ## Instalasi
 
 Kalau pakai portal, cukup pasang Python dan ffmpeg lalu jalankan
-`start-portal` (lihat di bawah). Untuk terminal: butuh Python 3.10+ dan [ffmpeg](https://ffmpeg.org/download.html) (versi yang
+`start-portal` (lihat di bawah). Untuk terminal: butuh Python 3.10–3.13 (disarankan 3.12; di Mac: `brew install python@3.12`) dan [ffmpeg](https://ffmpeg.org/download.html) (versi yang
 mendukung libass; build resmi biasanya sudah).
 
 ```bash
