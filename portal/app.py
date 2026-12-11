@@ -447,6 +447,28 @@ def retry_job(jid: str):
     return job
 
 
+@app.post("/api/jobs/{jid}/rerender")
+def rerender_job(jid: str):
+    """Render every clip of a finished job again with the current code (camera,
+    narration, layout...), keeping the download, transcript and Claude's picks."""
+    job = load_job(jid)
+    if job["status"] in ("running", "queued"):
+        raise HTTPException(409, "the job is still running")
+    plans = list((_job_path(jid) / "out").glob("*/plan.json"))
+    if not plans:
+        raise HTTPException(409, "this job has no saved clip plan: use Coba lagi or start it again")
+    for p in plans:
+        plan = json.loads(p.read_text(encoding="utf-8"))
+        plan["done"] = {}                      # nothing counts as rendered any more
+        p.write_text(json.dumps(plan, default=float), encoding="utf-8")
+    job = update_job(jid, status="queued", error=None, finished=None,
+                     stage_label="Render ulang dengan fitur terbaru")
+    with open(_job_path(jid) / "log.txt", "a", encoding="utf-8") as f:
+        f.write("\n--- render again: same clips, current camera, narration and layout ---\n")
+    _queue.put(jid)
+    return job
+
+
 @app.delete("/api/jobs/{jid}")
 def delete_job(jid: str):
     job = load_job(jid)

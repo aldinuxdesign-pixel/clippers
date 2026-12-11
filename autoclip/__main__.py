@@ -300,6 +300,14 @@ def main(argv=None) -> None:
                 for q in highlights.untranscribed(sig.get("covered"), c.start, c.end)]
         if fill:                      # captions for the bits picked outside the scan
             words, lang = transcribe.get_words(source, work, args, list(regions) + fill)
+        if args.hook_first:           # an older plan may have no teaser picked yet
+            if fill:
+                sents = transcribe.to_sentences(words)
+            for c in clips:
+                if not c.has_hook_first:
+                    h = highlights.pick_hook(c, sents, loud, heat, args)
+                    if h:
+                        c.hook_start, c.hook_end = h
     else:
         log("3/5  Finding the best moments")
         from . import mood as mood_mod, safety
