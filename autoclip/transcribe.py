@@ -211,6 +211,21 @@ def words_from_whisper(video: Path, args, device: str) -> tuple[list[Word], str,
         return run("cpu")
 
 
+def join_split_words(words: list[Word]) -> list[Word]:
+    """Whisper splits hyphenated words into two tokens ("benar", "-benar";
+    "pre", "-order"), which would show up as two caption words. Indonesian
+    reduplication (anak-anak, benar-benar) makes this common. Join them back."""
+    out: list[Word] = []
+    for w in words:
+        prev = out[-1] if out else None
+        if (prev and re.match(r"-\w", w.text) and re.search(r"\w$", prev.text)) or \
+           (prev and re.search(r"\w-$", prev.text) and re.match(r"\w", w.text)):
+            out[-1] = Word(prev.start, w.end, prev.text + w.text)
+        else:
+            out.append(w)
+    return out
+
+
 def get_words(source, workdir: Path, args) -> tuple[list[Word], str]:
     mode = args.transcriber
     if mode == "auto":
@@ -237,7 +252,7 @@ def get_words(source, workdir: Path, args) -> tuple[list[Word], str]:
         if c != cache and d.get("language") != args.lang:
             continue
         log(f"Using cached transcript ({key.replace('_', ' ')}, {len(d['words'])} words)")
-        return [Word(**w) for w in d["words"]], d["language"]
+        return join_split_words([Word(**w) for w in d["words"]]), d["language"]
 
     if mode == "captions":
         if not source.captions:
@@ -253,6 +268,7 @@ def get_words(source, workdir: Path, args) -> tuple[list[Word], str]:
 
     if not words:
         raise SystemExit("error: no speech found in this video")
+    words = join_split_words(words)
     cache.write_text(json.dumps({"language": lang, "words": [w.__dict__ for w in words]}))
     return words, lang
 

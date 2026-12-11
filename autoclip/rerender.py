@@ -12,7 +12,7 @@ import json
 import sys
 from pathlib import Path
 
-from .common import Clip, die, log
+from .common import Clip, die, log, need_ffmpeg
 
 
 def main(argv=None) -> None:
@@ -26,6 +26,7 @@ def main(argv=None) -> None:
     ap.add_argument("--voiceover", default=None, help="new narration line ('' = none)")
     ap.add_argument("--vo-voice", default=None)
     me = ap.parse_args(argv[:k])
+    need_ffmpeg()
 
     from .__main__ import parse_args
     from . import highlights, render, source as src_mod, transcribe

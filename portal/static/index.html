@@ -134,7 +134,7 @@ async function api(path, opts){ const r = await fetch(path, opts); const j = awa
 
 async function loadStatus(){
   try{ status = await api("/api/status"); }catch{ return; }
-  const p = [["FFmpeg",status.ffmpeg],["yt-dlp",status.ytdlp],["Whisper",status.whisper],["Face tracking",status.opencv],
+  const p = [["FFmpeg",status.ffmpeg,status.ffmpeg_note],["yt-dlp",status.ytdlp],["Whisper",status.whisper],["Face tracking",status.opencv],
              ["Claude AI (limit langganan)",status.claude],
              ["GPU",status.gpu,status.gpu?"Whisper memakai GPU":"Whisper memakai CPU: "+(status.gpu_note||"")]];
   $("#pills").innerHTML = p.map(([n,ok,tip])=>`<span class="pill ${ok?"ok":"no"}" title="${esc(tip||(ok?"Siap":"Belum tersedia"))}">${n}</span>`).join("");

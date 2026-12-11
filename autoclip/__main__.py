@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .common import die, fmt_time, log, need, slugify
+from .common import die, fmt_time, log, need_ffmpeg, slugify
 
 
 def parse_args(argv=None):
@@ -150,8 +150,7 @@ def parse_args(argv=None):
 
 def main(argv=None) -> None:
     args = parse_args(argv)
-    need("ffmpeg")
-    need("ffprobe")
+    need_ffmpeg(render=not args.plan_only)
     from . import highlights, render, report, rights, source as src_mod, transcribe
 
     t0 = time.time()

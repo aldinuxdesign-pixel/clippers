@@ -27,7 +27,9 @@ Masukkan link YouTube (atau file video), lalu tool ini otomatis:
 
 Kalau pakai portal, cukup pasang Python dan ffmpeg lalu jalankan
 `start-portal` (lihat di bawah). Untuk terminal: butuh Python 3.10–3.13 (disarankan 3.12; di Mac: `brew install python@3.12`) dan [ffmpeg](https://ffmpeg.org/download.html) (versi yang
-mendukung libass; build resmi biasanya sudah).
+mendukung libass). Di Mac, `brew install ffmpeg` versi baru **tidak** menyertakan
+libass: pasang `brew install ffmpeg-full`, yang akan dipakai otomatis walau tidak ada
+di PATH. Build lain bisa ditunjuk lewat `AUTOCLIP_FFMPEG_DIR=/folder/berisi/ffmpeg`.
 
 ```bash
 pip install -r requirements.txt

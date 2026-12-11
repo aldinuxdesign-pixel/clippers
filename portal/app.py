@@ -33,6 +33,8 @@ from contextlib import asynccontextmanager
 
 @asynccontextmanager
 async def _lifespan(_app):
+    from autoclip.common import setup_ffmpeg
+    setup_ffmpeg()      # puts an ffmpeg with libass first on PATH, for the jobs too
     _recover()
     threading.Thread(target=worker, daemon=True).start()
     yield
@@ -275,7 +277,10 @@ def status():
         gpu_note = _cuda_problem()
     except Exception as e:
         gpu_note = str(e)
-    return {"ffmpeg": bool(shutil.which("ffmpeg")), "ytdlp": has("yt_dlp"),
+    from autoclip.common import setup_ffmpeg
+    ff = setup_ffmpeg()
+    return {"ffmpeg": bool(ff["path"]) and ff["libass"], "ffmpeg_note": ff["note"],
+            "ytdlp": has("yt_dlp"),
             "whisper": has("faster_whisper"), "opencv": cv_ok,
             "anthropic": has("anthropic"), "claude": claude,
             "gpu": gpu_note is None, "gpu_note": gpu_note,

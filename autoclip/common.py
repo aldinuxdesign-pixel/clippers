@@ -23,6 +23,60 @@ def need(binary: str) -> None:
         die(f"'{binary}' not found on PATH. Install it first.")
 
 
+# Captions are burned in with ffmpeg's `ass` filter (libass). Homebrew's plain
+# `ffmpeg` formula no longer includes libass; `ffmpeg-full` does, but it is
+# keg-only (not on PATH). AUTOCLIP_FFMPEG_DIR can point at any other build.
+_FFMPEG_DIRS = ["/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin",
+                "/home/linuxbrew/.linuxbrew/opt/ffmpeg-full/bin"]
+_FFMPEG: dict | None = None
+
+
+def _has_ass(exe: str) -> bool:
+    try:
+        out = subprocess.run([exe, "-hide_banner", "-filters"], capture_output=True,
+                             text=True, errors="replace", timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(line.split()[1:2] == ["ass"] for line in out.splitlines())
+
+
+def setup_ffmpeg() -> dict:
+    """Find an ffmpeg that can burn in captions and put its folder first on
+    PATH (for this process and every child it starts). Returns
+    {"path": exe or None, "libass": bool, "note": str or None}. Only a good
+    result is cached, so installing ffmpeg-full needs no portal restart."""
+    global _FFMPEG
+    if _FFMPEG is not None and _FFMPEG["libass"]:
+        return _FFMPEG
+    env_dir = os.environ.get("AUTOCLIP_FFMPEG_DIR")
+    first = shutil.which("ffmpeg")
+    best, libass = first, bool(first) and _has_ass(first)
+    if not libass:
+        for d in ([env_dir] if env_dir else []) + _FFMPEG_DIRS:
+            exe = shutil.which("ffmpeg", path=d)
+            if exe and _has_ass(exe):
+                best, libass = exe, True
+                os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+                break
+    note = None
+    if not best:
+        note = "ffmpeg tidak ditemukan. Pasang dulu (Mac: brew install ffmpeg-full)."
+    elif not libass:
+        note = ("ffmpeg ini tidak punya libass, jadi caption tidak bisa di-render. "
+                "Mac: brew install ffmpeg-full (portal akan memakainya otomatis), "
+                "atau set AUTOCLIP_FFMPEG_DIR ke folder ffmpeg yang mendukung libass.")
+    _FFMPEG = {"path": best, "libass": libass, "note": note}
+    return _FFMPEG
+
+
+def need_ffmpeg(render: bool = True) -> None:
+    """Stop early when ffmpeg is missing, or (if we will render) lacks libass."""
+    info = setup_ffmpeg()
+    if not info["path"] or (render and not info["libass"]):
+        die(info["note"])
+    need("ffprobe")
+
+
 def run(cmd: list[str], verbose: bool = False) -> str:
     """Run a command; raise RuntimeError with the tail of stderr on failure."""
     if verbose:
