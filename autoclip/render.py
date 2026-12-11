@@ -8,6 +8,7 @@ Per clip, one ffmpeg pass does:
 from __future__ import annotations
 
 import re
+import os
 import subprocess
 from pathlib import Path
 
@@ -18,6 +19,8 @@ from .common import Clip, Word, log, run
 W, H, FPS = 1080, 1920, 30
 FONTS_DIR = Path(__file__).parent / "fonts"
 FILL_BOTTOM_TRIM = 0.12     # layout fill: share of the picture's bottom left out
+PAN_SPEED = 0.30            # layout fill: a pan moves at most this share of the width a second
+PAN_MIN_S = 1.0             # ... and never takes less than this (eased in and out)
 FILL_MIN_FIT = 0.85         # layout fill: below this share of face moments fitting, show the whole frame
 
 
@@ -246,7 +249,6 @@ def plan_fill(video: Path, start: float, dur: float, src_w: int, area_y: int, ar
     times = [i / sample_fps for i in range(len(need))]
     bounds = [0.0] + cuts + [dur + 1]
     path: list[tuple[float, float]] = []
-    step = cw * 0.35 / sample_fps                       # a pan moves 35% of the width a second
     for s0, s1 in zip(bounds, bounds[1:]):
         idx = [i for i, t in enumerate(times) if s0 <= t < s1]
         if not idx:
@@ -274,17 +276,34 @@ def plan_fill(video: Path, start: float, dur: float, src_w: int, area_y: int, ar
                 if any(lo - 1 <= x <= hi + 1 for lo, hi in need[i]):
                     continue
                 tgt = _iv_near(need[i], x)
-                if abs(tgt - x) < cw * 0.03:            # a few pixels: not worth a move
+                if abs(tgt - x) < cw * 0.04:            # a few pixels: not worth a move
                     continue
-                t0 = max(s0, times[i] - 0.25, pts[-1][0])   # a little before it is needed
-                t1 = t0 + abs(tgt - x) / (step * sample_fps)
-                if t1 > s1 - 0.02:
-                    continue                            # no time for a calm pan before the cut
-                pts += [(t0, x), (t1, tgt)]
+                # an eased move of at least a second, timed to arrive when it is needed
+                # (like an operator who sees it coming), not to start when it is late
+                d = max(PAN_MIN_S, abs(tgt - x) / (cw * PAN_SPEED))
+                t1 = max(times[i], pts[-1][0] + d)
+                t0 = t1 - d
+                keep = pts
+                if len(pts) >= 2 and pts[-1][1] != pts[-2][1] and \
+                        (tgt - x) * (pts[-1][1] - pts[-2][1]) > 0 and t0 - pts[-1][0] < 0.6:
+                    # still moving the same way: one longer move, not a stop and a start
+                    a0, xa = pts[-2]
+                    keep = pts[:-2]
+                    t0 = a0
+                    t1 = a0 + max(PAN_MIN_S, abs(tgt - xa) / (cw * PAN_SPEED), t1 - a0)
+                    x0 = xa
+                else:
+                    x0 = x
+                if t1 > s1 - 0.05:
+                    continue                            # no time for a calm move before the cut
+                pts = keep + [(t0, x0), (t1, tgt)]
                 x = tgt
         if path and s0 > 0:                            # cut: hold the old framing up to it
             path.append((max(path[-1][0], s0 - 0.001), path[-1][1]))
         path += pts
+    for j in range(1, len(path)):                      # rounding must not go back in time
+        if path[j][0] < path[j - 1][0]:
+            path[j] = (path[j - 1][0], path[j][1])
     face_n = sum(faced)
     return {"path": path, "fit": (sum(clean) / face_n) if face_n else 1.0,
             "cuts": len(cuts)}
@@ -319,14 +338,17 @@ def shift_path(path, offset: float, length: float):
             return path[0][1]
         for (t0, x0), (t1, x1) in zip(path, path[1:]):
             if t0 <= t <= t1:
-                return x0 + (x1 - x0) * (t - t0) / (t1 - t0) if t1 > t0 else x1
+                if t1 <= t0:
+                    return x1
+                u = (t - t0) / (t1 - t0)
+                return x0 + (x1 - x0) * u * u * (3 - 2 * u)
         return path[-1][1]
     return [(0.0, at(offset))] + [(t - offset, x) for t, x in path
                                   if offset < t < offset + length]
 
 
 def path_expr(path) -> str:
-    """ffmpeg expression for x at time t, following the path (linear in between).
+    """ffmpeg expression for x at time t, following the path (eased in between).
     A balanced tree of if()s: a long path nested one by one is too deep for ffmpeg."""
     segs = []
     for (t0, x0), (t1, x1) in zip(path, path[1:]):
@@ -335,7 +357,8 @@ def path_expr(path) -> str:
         if abs(x1 - x0) < 0.5:
             segs.append((t1, f"{x0:.1f}"))
         else:
-            segs.append((t1, f"{x0:.1f}+({x1 - x0:.1f})*(t-{t0:.3f})/{t1 - t0:.3f}"))
+            u = f"(t-{t0:.3f})/{t1 - t0:.3f}"               # smoothstep: ease in and out
+            segs.append((t1, f"{x0:.1f}+({x1 - x0:.1f})*{u}*{u}*(3-2*{u})"))
     last = f"{path[-1][1]:.1f}"
 
     def tree(lo, hi):                     # segments lo..hi-1, then `last` after them
@@ -1022,14 +1045,18 @@ def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
           f"afade=t=out:st={max(0, dur - 0.35):.3f}:d=0.35,aresample=48000")
     chain.append(f"[{audio_in}]{af}[a]")
 
+    part = out.with_name(out.stem + ".part.mp4")
     graph = out.with_suffix(".graph.txt")
     graph.write_text(";\n".join(chain), encoding="utf-8")
     cmd = (["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"] + inputs +
            [_graph_option(), str(graph), "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", args.preset, "-crf", str(args.crf),
             "-pix_fmt", "yuv420p", "-r", str(FPS),
-            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out)])
+            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(part)])
+    # written under another name first: a run stopped half-way never leaves a broken
+    # clip under the real name (--resume trusts files with the real name)
     run(cmd, verbose=args.verbose)
+    os.replace(part, out)
     graph.unlink(missing_ok=True)
     if not args.keep_ass:
         ass_path.unlink(missing_ok=True)

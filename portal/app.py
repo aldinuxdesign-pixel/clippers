@@ -190,9 +190,11 @@ def run_job(jid: str) -> None:
         return
     jdir = _job_path(jid)
     out = jdir / "out"
+    # --resume: a job run again (retry, or after a portal restart) keeps the clips it
+    # picked and rendered before; downloads and transcripts come from the cache anyway
     cmd = [sys.executable, "-u", "-m", "autoclip", job["input"], "-o", str(out),
-           "--cache-dir", str(CACHE)] + job["args"]
-    update_job(jid, status="running", started=time.time(), stage=0,
+           "--cache-dir", str(CACHE), "--resume"] + job["args"]
+    update_job(jid, status="running", started=time.time(), stage=0, error=None,
                stage_label="Menyiapkan", progress=1)
     log = open(jdir / "log.txt", "a", encoding="utf-8")
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
@@ -200,6 +202,7 @@ def run_job(jid: str) -> None:
     proc = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace", env=env, **popen_kw)
     _procs[jid] = proc
+    update_job(jid, pid=proc.pid)
     last_save = 0.0
     pending: dict = {}
     for raw in proc.stdout:
@@ -241,14 +244,31 @@ def worker() -> None:
                 pass
 
 
+def _stop_pid(pid) -> None:
+    """End a job process left over from before a restart (its log pipe is gone)."""
+    if not pid:
+        return
+    try:
+        if os.name != "nt":
+            os.killpg(int(pid), signal.SIGTERM)
+        else:
+            os.kill(int(pid), signal.SIGTERM)
+    except (OSError, ValueError):
+        pass
+
+
 def _recover() -> None:
-    """On start: jobs that were running when the portal stopped are marked failed;
-    queued ones are queued again."""
+    """On start: jobs that were running when the portal stopped go on from where they
+    were (--resume: nothing done is done again); queued ones are queued again."""
     for p in sorted(JOBS_DIR.glob("*/job.json"), key=lambda p: p.stat().st_mtime):
         job = json.loads(p.read_text(encoding="utf-8"))
         if job["status"] == "running":
-            job.update(status="failed", error="portal was restarted while this job ran")
+            _stop_pid(job.get("pid"))
+            job.update(status="queued", stage_label="Dilanjutkan setelah portal restart")
             save_job(job)
+            with open(p.parent / "log.txt", "a", encoding="utf-8") as f:
+                f.write("\n--- portal restarted: going on from where the job stopped ---\n")
+            _queue.put(job["id"])
         elif job["status"] == "queued":
             _queue.put(job["id"])
 
@@ -382,6 +402,20 @@ def cancel_job(jid: str):
                 proc.terminate()
         except Exception:
             proc.kill()
+    return job
+
+
+@app.post("/api/jobs/{jid}/retry")
+def retry_job(jid: str):
+    """Run a failed or cancelled job again from where it stopped."""
+    job = load_job(jid)
+    if job["status"] not in ("failed", "cancelled"):
+        raise HTTPException(409, "only a failed or cancelled job can be retried")
+    job = update_job(jid, status="queued", error=None, finished=None,
+                     stage_label="Melanjutkan dari tahap terakhir")
+    with open(_job_path(jid) / "log.txt", "a", encoding="utf-8") as f:
+        f.write("\n--- retry: going on from where the job stopped ---\n")
+    _queue.put(jid)
     return job
 
 

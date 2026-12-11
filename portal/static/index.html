@@ -339,6 +339,7 @@ function renderRunning(j){
     <div class="card">
       <div class="toolbar"><h1 style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.label)}</h1>
         <span class="chip ${j.status}">${STATUS[j.status]}</span>
+        ${["failed","cancelled"].includes(j.status)?`<button class="btn" id="retry" title="Lanjut dari tahap terakhir: unduhan, transkrip, momen pilihan Claude dan klip yang sudah jadi tidak diulang">↻ Coba lagi</button>`:""}
         ${active?`<button class="btn ghost danger" id="cancel">Batalkan</button>`:`<button class="btn ghost danger" id="del">Hapus</button>`}</div>
       <p class="sub" style="margin:6px 0 0">${esc(j.status==="failed" ? "Gagal: "+(j.error||"") : j.stage_label||"")}</p>
       <div class="bar" style="height:10px"><b style="width:${j.status==="failed"?100:(j.progress||0)}%;${j.status==="failed"?"background:var(--bad)":""}"></b></div>
@@ -349,6 +350,9 @@ function renderRunning(j){
   const l=$("#log"); if(l && atBottom) l.scrollTop=l.scrollHeight;
   const c=$("#cancel"); if(c) c.onclick = async()=>{ await api(`/api/jobs/${j.id}/cancel`,{method:"POST"}); toast("Dibatalkan"); };
   const d=$("#del"); if(d) d.onclick = delJob(j.id);
+  const r=$("#retry"); if(r) r.onclick = async()=>{ r.disabled=true;
+    try{ await api(`/api/jobs/${j.id}/retry`,{method:"POST"}); toast("Dilanjutkan dari tahap terakhir"); jobView(j.id); }
+    catch(e){ toast(e.message); r.disabled=false; } };
 }
 const delJob = id => async () => { if(!confirm("Hapus proyek ini beserta klipnya?")) return;
   await api("/api/jobs/"+id,{method:"DELETE"}); location.hash="#/"; };

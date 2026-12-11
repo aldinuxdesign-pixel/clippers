@@ -10,14 +10,19 @@ report.html
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 import numpy as np
 
-from .common import die, fmt_time, log, need_ffmpeg, slugify
+from .common import Clip, die, fmt_time, log, need_ffmpeg, slugify
+
+CLIP_FIELDS = {f.name for f in dataclasses.fields(Clip)}
 
 
 def parse_args(argv=None):
@@ -25,6 +30,9 @@ def parse_args(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("source", help="YouTube link or a local video file")
     p.add_argument("-o", "--outdir", default="output", help="where to put the clips (output)")
+    p.add_argument("--resume", action="store_true",
+                   help="go on from where the last run into the same folder stopped: keep "
+                        "its picked clips and the clips it already rendered")
     p.add_argument("--cache-dir", help="where downloads/transcripts are cached (OUTDIR/.cache)")
 
     g = p.add_argument_group("choosing clips")
@@ -261,112 +269,138 @@ def main(argv=None) -> None:
     sents = transcribe.to_sentences(words)
     log(f"     {len(words)} words, {len(sents)} sentences, language: {lang}")
 
-    log("3/5  Finding the best moments")
-    from . import mood as mood_mod, safety
-    music = None
-    if events is not None:
-        # cutscenes: the game's own score is part of the scene; songs with vocals are not
-        music = events["song"] if args.allow_score else events["music"]
-        what = "songs with vocals" if args.allow_score else "music"
-        log(f"  {what} found in {int((music >= args.music_threshold).sum())}s of "
-            f"{source.duration:.0f}s")
-    if music is None:
-        music = music_mod.markers_per_second(words, source.duration)
-
-    unsafe = None
-    if not args.no_safety:
-        n = int(np.ceil(source.duration)) + 1
-        unsafe = np.zeros(n, np.float32)
-        talk = safety.drug_talk_per_second(words, source.duration)[:n]
-        unsafe[:len(talk)] += talk
+    outdir = out_root / slugify(source.title, 60)
+    plan_path = outdir / "plan.json"
+    plan = None
+    if args.resume and plan_path.exists():
         try:
-            vis = safety.visual_per_second(source.video, source.duration, work)
-        except Exception as e:
-            vis = None
-            log(f"  nudity/drug detector failed ({e})")
-        if vis is None:
-            log("  nudity/drug scene detector not available (pip install -r "
-                "requirements-safety.txt): only drug words in the talk are checked")
-        else:
-            for key, thr in (("nudity", args.nudity_threshold), ("drugs", args.drug_threshold)):
-                arr = vis[key][:n]
-                hit = (arr >= thr).astype(np.float32)
-                unsafe[:len(hit)] += hit
-                log(f"  {key}: flagged in {int(hit.sum())}s")
-        # keep a margin: a flagged second makes its neighbours unsafe too
-        unsafe = (np.convolve(unsafe > 0, np.ones(3), mode="same") > 0).astype(np.float32)
-        log(f"  drug talk: {int((talk > 0).sum())}s; unsafe in total: {int(unsafe.sum())}s")
-    msig = mood_mod.signals(sents, words, events, source.duration) if not args.any_mood else None
-
-    clips = highlights.pick_clips(source, sents, args, music, unsafe, msig, sig)
-    fill = [p for c in clips for p in getattr(c, "fill", [])]
-    if fill:
-        log(f"  transcribing {len(fill)} more bit(s) inside the picked clips "
-            f"({sum(b - a for a, b in fill):.0f}s)")
-        words, lang = transcribe.get_words(source, work, args, list(regions) + fill)
-        sents = transcribe.to_sentences(words)
-    if not clips:
-        die(f"no {args.min_len:.0f}-{args.max_len:.0f}s moments found that are free of music, "
-            "nudity and drugs and have a clear mood; try --mood-min 0.25 or a wider "
-            "--min-len/--max-len")
-    cm = sig.get("comments") or {}
-    for c in clips:
-        # say what real viewers pointed at, so the pick can be trusted (or not)
-        n_cmt = sum(k["count"] for k in cm.get("clusters", [])
-                    if c.start - 5 <= k["t"] <= c.end)
-        if n_cmt:
-            c.reason = (c.reason + f" · {n_cmt} komentar penonton menunjuk momen ini").strip(" ·")
-    for c in clips:
-        # always report ALL music in the clip, so allowed game score is still flagged
-        allm = events["music"] if events is not None else music
-        c.music = music_mod.music_in(allm, c.start, c.end, args.music_threshold)
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        except ValueError:
+            plan = None
+    if plan is not None:
+        # a run that stopped (portal restart, crash, a failed clip): keep its picks and
+        # the clips it already rendered, so neither Claude nor ffmpeg does them again
+        clips = [Clip(**{k: v for k, v in d.items() if k in CLIP_FIELDS})
+                 for d in plan["clips"]]
+        rt = plan["rights"]
+        log(f"3/5  Finding the best moments: using the {len(clips)} picked last time "
+            "(--resume)")
+        log("4/5  Rights check: from last time")
+        fill = [q for c in clips
+                for q in highlights.untranscribed(sig.get("covered"), c.start, c.end)]
+        if fill:                      # captions for the bits picked outside the scan
+            words, lang = transcribe.get_words(source, work, args, list(regions) + fill)
+    else:
+        log("3/5  Finding the best moments")
+        from . import mood as mood_mod, safety
+        music = None
         if events is not None:
-            c.music["vocal_seconds"] = music_mod.music_in(
-                events["song"], c.start, c.end, args.music_threshold)["seconds"]
-        c.music["score_allowed"] = bool(args.allow_score)
-        if not c.mood and msig is not None:
-            m = mood_mod.score(msig, c.start, c.end)
-            c.mood, c.mood_strength = m["mood"], m["strength"]
-        # swearing: starred in every text we write (the audio is beeped in the render)
-        c.title, c.hook = safety.censor_text(c.title), safety.censor_text(c.hook)
-        c.description = safety.censor_text(c.description)
-        c.commentary = safety.censor_text(c.commentary)
-        c.voiceover = safety.strip_swears(c.voiceover)
-    if not args.no_effects:
-        from . import beats as beats_mod
-        for c in clips:
-            c.beats = beats_mod.plan(c, sents, msig, loud, c.named_beats)
-    for i, c in enumerate(clips, 1):
-        teaser = (f"  [hook {fmt_time(c.hook_start)}-{fmt_time(c.hook_end)} first]"
-                  if c.has_hook_first else "")
-        mood = f" <{c.mood} {c.mood_strength:.2f}>" if c.mood else ""
-        log(f"     {i:2d}. [{c.score:3d}] {fmt_time(c.start)}-{fmt_time(c.end)} "
-            f"({c.duration:.0f}s){mood}  {c.title}{teaser}")
-        if c.beats:
-            log("         beats: " + ", ".join(f"{fmt_time(b['t'])} {b['kind']} {b['text']}"
-                                             for b in c.beats))
+            # cutscenes: the game's own score is part of the scene; songs with vocals are not
+            music = events["song"] if args.allow_score else events["music"]
+            what = "songs with vocals" if args.allow_score else "music"
+            log(f"  {what} found in {int((music >= args.music_threshold).sum())}s of "
+                f"{source.duration:.0f}s")
+        if music is None:
+            music = music_mod.markers_per_second(words, source.duration)
 
-    log("4/5  Rights check")
-    creators = rights.load_creators(Path(args.creators))
-    creator = rights.resolve_creator(source, args, creators)
-    rt = rights.assess(source, creator)
-    log(f"     {rt['label']}: {rt['detail']}")
-    log(f"     credit: {rt['credit'] or '(none)'} | stream: {creator['stream_url'] or '(none)'}")
-    for n in creator["notes"]:
-        log(f"     note: {n}")
-    if args.no_credit:
-        log("     warning: --no-credit breaks the house rule 'credit the creator on every clip'")
-    if args.hook_first and not args.no_voiceover:
-        from . import voiceover
-        voiceover.write_scripts(clips, creator.get("name") or creator.get("handle", ""), lang)
+        unsafe = None
+        if not args.no_safety:
+            n = int(np.ceil(source.duration)) + 1
+            unsafe = np.zeros(n, np.float32)
+            talk = safety.drug_talk_per_second(words, source.duration)[:n]
+            unsafe[:len(talk)] += talk
+            try:
+                vis = safety.visual_per_second(source.video, source.duration, work)
+            except Exception as e:
+                vis = None
+                log(f"  nudity/drug detector failed ({e})")
+            if vis is None:
+                log("  nudity/drug scene detector not available (pip install -r "
+                    "requirements-safety.txt): only drug words in the talk are checked")
+            else:
+                for key, thr in (("nudity", args.nudity_threshold), ("drugs", args.drug_threshold)):
+                    arr = vis[key][:n]
+                    hit = (arr >= thr).astype(np.float32)
+                    unsafe[:len(hit)] += hit
+                    log(f"  {key}: flagged in {int(hit.sum())}s")
+            # keep a margin: a flagged second makes its neighbours unsafe too
+            unsafe = (np.convolve(unsafe > 0, np.ones(3), mode="same") > 0).astype(np.float32)
+            log(f"  drug talk: {int((talk > 0).sum())}s; unsafe in total: {int(unsafe.sum())}s")
+        msig = mood_mod.signals(sents, words, events, source.duration) if not args.any_mood else None
+
+        clips = highlights.pick_clips(source, sents, args, music, unsafe, msig, sig)
+        fill = [p for c in clips for p in getattr(c, "fill", [])]
+        if fill:
+            log(f"  transcribing {len(fill)} more bit(s) inside the picked clips "
+                f"({sum(b - a for a, b in fill):.0f}s)")
+            words, lang = transcribe.get_words(source, work, args, list(regions) + fill)
+            sents = transcribe.to_sentences(words)
+        if not clips:
+            die(f"no {args.min_len:.0f}-{args.max_len:.0f}s moments found that are free of music, "
+                "nudity and drugs and have a clear mood; try --mood-min 0.25 or a wider "
+                "--min-len/--max-len")
+        cm = sig.get("comments") or {}
+        for c in clips:
+            # say what real viewers pointed at, so the pick can be trusted (or not)
+            n_cmt = sum(k["count"] for k in cm.get("clusters", [])
+                        if c.start - 5 <= k["t"] <= c.end)
+            if n_cmt:
+                c.reason = (c.reason + f" · {n_cmt} komentar penonton menunjuk momen ini").strip(" ·")
+        for c in clips:
+            # always report ALL music in the clip, so allowed game score is still flagged
+            allm = events["music"] if events is not None else music
+            c.music = music_mod.music_in(allm, c.start, c.end, args.music_threshold)
+            if events is not None:
+                c.music["vocal_seconds"] = music_mod.music_in(
+                    events["song"], c.start, c.end, args.music_threshold)["seconds"]
+            c.music["score_allowed"] = bool(args.allow_score)
+            if not c.mood and msig is not None:
+                m = mood_mod.score(msig, c.start, c.end)
+                c.mood, c.mood_strength = m["mood"], m["strength"]
+            # swearing: starred in every text we write (the audio is beeped in the render)
+            c.title, c.hook = safety.censor_text(c.title), safety.censor_text(c.hook)
+            c.description = safety.censor_text(c.description)
+            c.commentary = safety.censor_text(c.commentary)
+            c.voiceover = safety.strip_swears(c.voiceover)
+        if not args.no_effects:
+            from . import beats as beats_mod
+            for c in clips:
+                c.beats = beats_mod.plan(c, sents, msig, loud, c.named_beats)
         for i, c in enumerate(clips, 1):
-            if c.voiceover:
-                log(f"     narration {i:2d}: {c.voiceover}")
+            teaser = (f"  [hook {fmt_time(c.hook_start)}-{fmt_time(c.hook_end)} first]"
+                      if c.has_hook_first else "")
+            mood = f" <{c.mood} {c.mood_strength:.2f}>" if c.mood else ""
+            log(f"     {i:2d}. [{c.score:3d}] {fmt_time(c.start)}-{fmt_time(c.end)} "
+                f"({c.duration:.0f}s){mood}  {c.title}{teaser}")
+            if c.beats:
+                log("         beats: " + ", ".join(f"{fmt_time(b['t'])} {b['kind']} {b['text']}"
+                                                 for b in c.beats))
+
+        log("4/5  Rights check")
+        creators = rights.load_creators(Path(args.creators))
+        creator = rights.resolve_creator(source, args, creators)
+        rt = rights.assess(source, creator)
+        log(f"     {rt['label']}: {rt['detail']}")
+        log(f"     credit: {rt['credit'] or '(none)'} | stream: {creator['stream_url'] or '(none)'}")
+        for n in creator["notes"]:
+            log(f"     note: {n}")
+        if args.no_credit:
+            log("     warning: --no-credit breaks the house rule 'credit the creator on every clip'")
+        if args.hook_first and not args.no_voiceover:
+            from . import voiceover
+            voiceover.write_scripts(clips, creator.get("name") or creator.get("handle", ""), lang)
+            for i, c in enumerate(clips, 1):
+                if c.voiceover:
+                    log(f"     narration {i:2d}: {c.voiceover}")
+        plan = {"version": 1, "clips": [dataclasses.asdict(c) for c in clips],
+                "rights": rt, "done": {}}
+        if not args.plan_only:        # what --resume picks up if this run stops
+            outdir.mkdir(parents=True, exist_ok=True)
+            plan_path.write_text(json.dumps(plan, default=float), encoding="utf-8")
     if args.plan_only:
         return
 
     log("5/5  Rendering clips")
-    outdir = out_root / slugify(source.title, 60)
     outdir.mkdir(parents=True, exist_ok=True)
     facecam = None
     if args.layout in ("auto", "split"):
@@ -375,15 +409,25 @@ def main(argv=None) -> None:
                                      source.height)
     credit = "" if args.no_credit else rt["credit"]
     extras = []
+    done = plan.setdefault("done", {})
     for i, c in enumerate(clips, 1):
         out = outdir / f"{i:02d}_{slugify(c.title, 40)}.mp4"
         c.file = str(out)
+        prev = done.get(str(i))
+        if prev and _rendered_ok(out, prev.get("duration_out", 0)):
+            log(f"     [{i}/{len(clips)}] {out.name} (already rendered)")
+            extras.append(prev)
+            continue
         log(f"     [{i}/{len(clips)}] {out.name}")
         try:
-            extras.append(render.render_clip(source, c, words, out, credit, loud,
-                                             highlights.HYPE_WORDS, args, lang, facecam))
+            extra = render.render_clip(source, c, words, out, credit, loud,
+                                       highlights.HYPE_WORDS, args, lang, facecam)
         except RuntimeError as e:
-            die(f"rendering failed for clip {i}:\n{e}")
+            die(f"rendering failed for clip {i}:\n{e}\n(run again with --resume to go on "
+                "from this clip)")
+        extras.append(extra)
+        done[str(i)] = extra
+        plan_path.write_text(json.dumps(plan, default=float), encoding="utf-8")
 
     page = report.write_outputs(outdir, source, clips, rt, extras, args, lang)
     log(f"\nDone in {time.time() - t0:.0f}s: {len(clips)} clips in {outdir}")
@@ -391,6 +435,24 @@ def main(argv=None) -> None:
     if rt["status"] == "unverified":
         log("\nWarning: you don't have verified permission to reuse this video. See the "
             "report's rights note before posting.")
+
+
+def _rendered_ok(path: Path, length: float) -> bool:
+    """Is this clip file whole (a run stopped while writing it leaves a broken one)?"""
+    if not path.exists() or path.stat().st_size < 10_000:
+        return False
+    p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                        "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    try:
+        if float(p.stdout.strip()) < max(1.0, length - 1.0):
+            return False
+    except ValueError:
+        return False
+    # the length is written at the start of the file, so read it to the end: the audio
+    # alone decodes in well under a second and reports a cut-off file ("partial file")
+    full = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a",
+                           "-f", "null", "-"], capture_output=True, text=True)
+    return full.returncode == 0 and not full.stderr.strip()
 
 
 if __name__ == "__main__":
