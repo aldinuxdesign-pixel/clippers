@@ -70,7 +70,6 @@ TEMPLATES = {
 TEMPLATES["any"] = [t for k in ("shocked", "funny", "confused") for t in TEMPLATES[k]]
 TEMPLATES_EN = TEMPLATES["any"]
 WORDS_MAX = 16
-STREAM_WORDS_MAX = 28        # a credit plus a real comment
 
 
 def lang_ok(lang: str) -> bool:
@@ -88,41 +87,12 @@ def clean(text: str, words_max: int = WORDS_MAX) -> str:
     return " ".join(words).strip()
 
 
-def credit_line(line: str, name: str, what: str) -> str:
-    """Make sure the narration names its source first ("From IShowSpeed's stream:"),
-    so the intro is commentary that credits the creator, not an anonymous repost."""
-    line = (line or "").strip()
-    low = name.lower().replace(" ", "")
-    head = [w.strip(".,!?:;'’s").lower() for w in line.split()[:8]]
-    if any(len(w) >= 4 and (w in low or low in w) for w in head) and \
-            any(w in ("from", "stream", "video", "vod", "live") for w in head):
-        return line                                # credits the source already
-    if not line:
-        return f"From {name}'s {what}."
-    first = line.split()[0].strip(".,!?:;").lower()
-    if first in _COMMON_STARTS:                    # a sentence start, not a name
-        line = line[:1].lower() + line[1:]
-    return f"From {name}'s {what}: {line}"
-
-
-_COMMON_STARTS = {"this", "the", "that", "wait", "okay", "ok", "watch", "nobody", "not",
-                  "you", "he", "she", "they", "what", "when", "so", "and", "but", "honestly",
-                  "somebody", "can", "turn", "oh", "faith", "it", "there", "here", "chat",
-                  "everyone", "no", "yes", "now", "just", "imagine", "look", "listen"}
-
-
-def write_scripts(clips, creator: str, lang: str, content: str = "stream",
-                  what: str = "stream") -> None:
+def write_scripts(clips, creator: str, lang: str) -> None:
     """Give each clip without a line (Claude writes its own) an upbeat teaser that fits
-    its mood, never the same line twice in one video. On a stream every line opens by
-    naming the creator, so the intro credits the source."""
+    its mood, never the same line twice in one video."""
     if (lang or "en").split("-")[0] != "en":
         return                                     # only English templates exist
     name = (creator or "").lstrip("@").strip() or "the streamer"
-    if content == "stream":
-        for c in clips:
-            if c.voiceover:
-                c.voiceover = credit_line(c.voiceover, name, what)
     used: set[str] = set()
     for c in clips:
         if c.voiceover:
@@ -135,7 +105,7 @@ def write_scripts(clips, creator: str, lang: str, content: str = "stream",
         used.add(t)
         line = t.format(n=name)
         line = line[0].upper() + line[1:]
-        c.voiceover = credit_line(line, name, what) if content == "stream" else line
+        c.voiceover = line
 
 
 # ------------------------------------------------------------------ Kokoro
@@ -216,7 +186,7 @@ def synth(text: str, voice: str, lang: str, out: Path, speed: float = 1.05) -> f
 
 def prepare(clip, outbase: Path, args, lang: str) -> dict | None:
     """Voice clip.voiceover; returns {"wav", "dur", "text"} or None (and why, in the log)."""
-    text = clean(clip.voiceover, STREAM_WORDS_MAX)
+    text = clean(clip.voiceover)
     if not text or args.no_voiceover or not clip.has_hook_first:
         return None
     if not lang_ok(lang):

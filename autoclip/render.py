@@ -572,12 +572,14 @@ def camera_holds(samples, jump: float = 0.08, settle: int = 3, max_segments: int
     return clean[:max_segments]
 
 
-def fill_size(area_h: int) -> tuple[int, int]:
-    """(height, width) of the 9:16 window over a picture area_h tall. Games burn
-    their own subtitles into the bottom; a 9:16 crop would leave half-lines of them
-    (and our captions say the same), so that strip is left out."""
+def fill_size(area_h: int, layout: str = "fill") -> tuple[int, int]:
+    """(height, width) of the camera window over a picture area_h tall: 9:16 for
+    fill, the band's shape (1080x960) for band. Games burn their own subtitles into
+    the bottom; a crop would leave half-lines of them (and our captions say the
+    same), so that strip is left out."""
     ah = int(area_h * (1 - FILL_BOTTOM_TRIM)) // 2 * 2
-    return ah, int(ah * 9 / 16) // 2 * 2
+    aspect = W / BAND_H if layout == "band" else 9 / 16
+    return ah, int(ah * aspect) // 2 * 2
 
 
 def reframe_filter(layout: str, src_w: int, src_h: int, holds, inp: str = "0:v",
@@ -587,11 +589,15 @@ def reframe_filter(layout: str, src_w: int, src_h: int, holds, inp: str = "0:v",
         return (f"[{inp}]scale={W}:{H}:force_original_aspect_ratio=decrease,"
                 f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[{out}]")
     cw = int(src_h * 9 / 16) // 2 * 2
-    if layout == "fill":
-        # full-screen 9:16 without cinematic bars; `holds` is the window path here
+    if layout in ("fill", "band"):
+        # zoomed in, without cinematic bars; `holds` is the window path here. fill:
+        # the whole 9:16 screen; band: a 1080x960 picture between black bars
         ay, ah = area or (0, src_h)
-        ah, cw = fill_size(ah)
+        ah, cw = fill_size(ah, layout)
         expr = path_expr(holds) if holds else str((src_w - cw) // 2)
+        if layout == "band":
+            return (f"[{inp}]crop={cw}:{ah}:'{expr}':{ay},scale={W}:{BAND_H}:flags=lanczos,"
+                    f"pad={W}:{H}:0:{BAND_TOP}:black,setsar=1[{out}]")
         return (f"[{inp}]crop={cw}:{ah}:'{expr}':{ay},scale={W}:{H}:flags=lanczos,"
                 f"setsar=1[{out}]")
     if layout == "face" and holds:
@@ -672,6 +678,8 @@ def chunk_words(words: list[Word], max_words: int, max_chars: int = 22):
 
 
 TOP = 768              # split screen: facecam panel height (40%), gameplay below
+BAND_H = 960           # layout band: the picture's height, black bars above and below
+BAND_TOP = (1920 - BAND_H) // 2
 
 
 def _layout_pos(layout: str, t: float, face_win, kind: str) -> tuple[int, int] | None:
@@ -681,6 +689,8 @@ def _layout_pos(layout: str, t: float, face_win, kind: str) -> tuple[int, int] |
         if in_face:
             return (540, 1560) if kind == "cap" else (540, 1330)
         return (540, TOP) if kind == "cap" else (800, 560)
+    if layout == "band":                     # captions in the black bar below
+        return (540, BAND_TOP + BAND_H + 150) if kind == "cap" else (540, BAND_TOP + 220)
     if kind == "meme":
         return (540, 640)
     return None
@@ -736,7 +746,7 @@ def build_ass(words: list[Word], dur: float, clip: Clip, credit: str, args,
                     t = re.sub(r"[.,;:]+$", "", t)
                 toks.append(t.upper() if args.uppercase else t)
             pos = _layout_pos(layout, ch[0].start, face_win, "cap")
-            if pos and intro and ch[0].start < intro:          # under the title box
+            if layout == "split" and intro and ch[0].start < intro:   # under the title box
                 pos = (540, TOP + 250)
             lead = at(*pos) if pos else ""
             for k, w in enumerate(ch):
@@ -759,6 +769,8 @@ def build_ass(words: list[Word], dur: float, clip: Clip, credit: str, args,
     if clip.hook and not args.no_hook:
         shown = intro + 0.8 if intro else args.hook_seconds
         lead = at(540, TOP) if layout == "split" else ""
+        if layout == "band":     # in the bar above, or at the picture's top under a logo
+            lead = at(540, BAND_TOP + 110) if getattr(args, "logo", "") else at(540, BAND_TOP // 2)
         ev(0.0, min(max(shown, 1.0), dur), "Hook",
            lead + "{\\fad(120,250)}" + _wrap(_clean(clip.hook.upper()), 22), layer=2)
     for b in beats:
@@ -1047,24 +1059,23 @@ def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
     if layout == "split" and cam is None:
         layout = "auto"
     area = None
-    if layout == "fill" and not vertical_src:
+    if layout in ("fill", "band") and not vertical_src:
         area = active_area(source.video, clip.start, main_len, source.width, source.height)
         if area[1] < source.height:
             log(f"    cinematic bars cut off: picture is {source.width}x{area[1]}")
-        _, fw = fill_size(area[1])
-        plan = plan_fill(source.video, clip.start, main_len, source.width, area[0],
-                         fill_size(area[1])[0], fw)
+        fh, fw = fill_size(area[1], layout)
+        plan = plan_fill(source.video, clip.start, main_len, source.width, area[0], fh, fw)
         coverage = plan["fit"]
         if plan["fit"] < FILL_MIN_FIT:
             # faces too far apart for a 9:16 window: show the whole frame rather than
             # cut someone off (no zooming in and out within a clip)
-            log(f"    faces don't fit a 9:16 frame in {1 - plan['fit']:.0%} of the clip: "
+            log(f"    faces don't fit the frame in {1 - plan['fit']:.0%} of the clip: "
                 "whole frame on a blurred background instead")
             layout, area = "blur", None
         else:
             holds = plan["path"]
-            log(f"    9:16 camera: {plan['cuts']} shot changes, {len(holds)} framing points")
-    elif layout == "fill":
+            log(f"    {layout} camera: {plan['cuts']} shot changes, {len(holds)} framing points")
+    elif layout in ("fill", "band"):
         layout = "blur"
     if layout in ("auto", "face") and not vertical_src:
         samples = track_faces(source.video, clip.start, main_len, source.width, source.height)
@@ -1123,7 +1134,7 @@ def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
         inputs += ["-ss", f"{clip.start:.3f}", "-t", f"{main_len:.3f}", "-i", str(source.video)]
         inputs += ["-i", str(vo["wav"])]
         chain.append(compose("0:v", "rh",
-                             (shift_path if layout == "fill" and holds else shift_holds)(
+                             (shift_path if layout in ("fill", "band") and holds else shift_holds)(
                                  holds, bg_start - clip.start, intro)))
         chain.append(compose("1:v", "rm", holds, face_in))
         norm = f"fps={FPS},format=yuv420p,settb=AVTB"
@@ -1191,14 +1202,26 @@ def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
     for t in flashes:
         vf.append(f"drawbox=x=0:y=0:w=iw:h=ih:color=white@0.6:t=fill:"
                   f"enable='between(t\\,{t:.3f}\\,{t + 0.067:.3f})'")
+    src_v = "rf"
+    logo = getattr(args, "logo", "") or ""
+    if logo:
+        # the logo: centred in the bar above the picture (band), else at the top
+        n_logo = sum(1 for a in inputs if a == "-i")
+        inputs += ["-i", str(logo)]
+        bw, bh, cy = (860, 300, BAND_TOP // 2) if layout == "band" else (560, 190, 150)
+        chain.append(f"[rf]{','.join(vf)}[rpre]")
+        chain.append(f"[{n_logo}:v]format=rgba,scale={bw}:{bh}:force_original_aspect_ratio="
+                     f"decrease:flags=lanczos[logo]")
+        chain.append(f"[rpre][logo]overlay=x=(W-w)/2:y={cy}-h/2:eof_action=repeat[rl]")
+        src_v, vf = "rl", []
     vf.append(f"ass={ff_path(ass_path)}:fontsdir={ff_path(FONTS_DIR)}")
     fades = f"fade=t=in:st=0:d=0.25,fade=t=out:st={max(0, dur - 0.35):.3f}:d=0.35"
     if args.no_progress:
-        chain.append("[rf]" + ",".join(vf + [fades]) + "[v]")
+        chain.append(f"[{src_v}]" + ",".join(vf + [fades]) + "[v]")
     else:
         # progress bar: a strip sliding in from the left. (drawbox's w='iw*t/..' is not
         # evaluated per frame, and ffmpeg 9 rejects it outright; overlay's x is.)
-        chain.append("[rf]" + ",".join(vf) + "[vb]")
+        chain.append(f"[{src_v}]" + ",".join(vf) + "[vb]")
         chain.append(f"color=c={args.highlight}@0.9:s={W}x12:r={FPS},format=yuva420p[pbar]")
         chain.append(f"[vb][pbar]overlay=x='-w+W*t/{dur:.3f}':y=H-12:shortest=1,{fades}[v]")
     af = (f"loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.15,"

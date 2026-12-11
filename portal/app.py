@@ -79,7 +79,7 @@ def update_job(jid: str, **kw) -> dict:
 NUM = {"min_clips": (1, 30), "max_clips": (1, 30), "min_len": (5, 180),
        "max_len": (10, 300), "ideal_len": (5, 240), "words_per_line": (1, 6),
        "zoom_amount": (0, 0.4)}
-CHOICE = {"layout": {"auto", "split", "face", "fill", "blur", "center"}, "style": {"bold", "clean", "minimal"},
+CHOICE = {"layout": {"auto", "split", "face", "fill", "band", "blur", "center"}, "style": {"bold", "clean", "minimal"},
           "transcriber": {"auto", "whisper", "captions"},
           "whisper_model": {"auto", "tiny", "base", "small", "medium", "large-v3",
                             "large-v3-turbo"},
@@ -98,8 +98,17 @@ FLAGS = {"no_ai", "no_hook", "no_zoom", "no_progress", "no_captions", "no_upperc
          "no_score"}
 
 
+LOGOS = DATA / "logos"
+LOGO_NAME = re.compile(r"[0-9a-f]{16}\.(png|jpg|jpeg|webp)")
+
+
 def build_args(opts: dict) -> list[str]:
     args: list[str] = []
+    if opts.get("logo"):
+        name = str(opts["logo"])
+        if not LOGO_NAME.fullmatch(name) or not (LOGOS / name).is_file():
+            raise HTTPException(400, "logo not found: upload it again")
+        args += ["--logo", str(LOGOS / name)]
     for k, (lo, hi) in NUM.items():
         if opts.get(k) not in (None, ""):
             v = float(opts[k])
@@ -343,6 +352,26 @@ async def create_job(url: str = Form(""), options: str = Form("{}"),
     save_job(job)
     _queue.put(jid)
     return job
+
+
+@app.post("/api/logo")
+async def upload_logo(file: UploadFile = File(...)):
+    """A logo image for the top of every clip; stored once by its content hash."""
+    ext = Path(file.filename or "").suffix.lower().lstrip(".")
+    if ext not in ("png", "jpg", "jpeg", "webp"):
+        raise HTTPException(400, "logo must be a PNG, JPG or WebP image")
+    data = await file.read(5 * 1024 * 1024 + 1)
+    if len(data) > 5 * 1024 * 1024:
+        raise HTTPException(400, "logo is larger than 5 MB")
+    sigs = {"png": b"\x89PNG", "jpg": b"\xff\xd8", "jpeg": b"\xff\xd8", "webp": b"RIFF"}
+    if not data.startswith(sigs[ext]):
+        raise HTTPException(400, "that file is not a valid image")
+    import hashlib
+    name = f"{hashlib.sha256(data).hexdigest()[:16]}.{ext}"
+    LOGOS.mkdir(parents=True, exist_ok=True)
+    if not (LOGOS / name).exists():
+        (LOGOS / name).write_bytes(data)
+    return {"id": name}
 
 
 @app.get("/api/jobs")

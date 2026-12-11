@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>autoclip</title>
-<style>
+<style>[hidden]{display:none!important}
 :root{
   --bg:#0d0f13; --panel:#151820; --panel2:#1b1f29; --line:#262b37; --text:#e8ecf2;
   --mute:#8c95a6; --acc:#ffd60a; --acc-ink:#1a1500; --ok:#3ddc84; --bad:#ff5d5d; --info:#5aa9ff;
@@ -123,7 +123,7 @@ const fmt = s => { s=Math.max(0,Math.round(s)); const h=Math.floor(s/3600), m=Ma
 const ago = t => { const d=(Date.now()/1000-t); if(d<60) return "baru saja"; if(d<3600) return Math.floor(d/60)+" menit lalu";
   if(d<86400) return Math.floor(d/3600)+" jam lalu"; return new Date(t*1000).toLocaleDateString("id-ID"); };
 const STATUS = {queued:"antri", running:"proses", done:"selesai", failed:"gagal", cancelled:"batal"};
-const LAYOUTS = [["auto","Otomatis"],["split","Split facecam"],["face","Ikuti wajah"],["fill","Full 9:16"],["blur","Latar blur"],["center","Tengah"]];
+const LAYOUTS = [["auto","Otomatis"],["split","Split facecam"],["face","Ikuti wajah"],["band","Bingkai + logo"],["fill","Full 9:16"],["blur","Latar blur"],["center","Tengah"]];
 const STYLES = [["bold","Tebal"],["clean","Bersih"],["minimal","Minimal"]];
 const CONTENTS = [["stream","Stream / podcast / vlog"],["cutscene","Game cutscene / playthrough"]];
 const STEPS = ["Unduh","Transkrip","Pilih momen","Cek hak cipta","Render"];
@@ -182,6 +182,12 @@ function homeView(){
       </div>
       <label class="f">Tata letak vertikal</label>
       <div class="seg" id="layout">${LAYOUTS.map(([v,n])=>`<button data-v="${v}" class="${v==="auto"?"on":""}">${n}</button>`).join("")}</div>
+      <label class="f">Logo (opsional · PNG transparan paling bagus · tampil di atas setiap klip)</label>
+      <div class="row" style="align-items:center">
+        <input type="file" id="logo_file" accept="image/png,image/jpeg,image/webp" style="flex:1">
+        <img id="logo_prev" alt="" style="max-height:44px;max-width:160px;background:#222;border-radius:6px;padding:4px" hidden>
+        <button class="btn ghost" id="logo_clear" style="flex:0 0 auto" hidden>Hapus logo</button>
+      </div>
       <div class="row">
         <div><label class="f">Gaya caption</label><div class="seg" id="style">${STYLES.map(([v,n])=>`<button data-v="${v}" class="${v==="bold"?"on":""}">${n}</button>`).join("")}</div></div>
         <div style="flex:0 0 auto"><label class="f">Warna sorot</label><div class="color"><input type="color" id="highlight" value="#ffd60a"></div></div>
@@ -248,15 +254,27 @@ function bindForm(){
   $("#content").onclick = e => { const v=e.target.dataset.v; if(!v) return; pick("content", v);
     const cs = v==="cutscene";
     // cinematic footage: full-screen 9:16 without the black bars, no streamer reactions
-    if(cs && ["auto","split","face"].includes(form.layout)) pick("layout","fill");
-    if(!cs && form.layout==="fill") pick("layout","auto");
+    if(cs && ["auto","split","face"].includes(form.layout)) pick("layout","band");
+    if(!cs && ["fill","band"].includes(form.layout)) pick("layout","auto");
     $("#e_effects").checked = !cs; $("#e_effects").disabled = cs;
     $("#e_zoom").checked = !cs; $("#e_zoom").disabled = cs;
     if(cs) $("#e_score").checked = true; $("#e_score").disabled = cs;
     $("#moods").style.opacity = cs ? .4 : 1;
     $("#content_note").textContent = cs
-      ? "Mencari twist, reveal, kematian, aksi besar & dialog ikonik: komentar bertimestamp, Most replayed, ledakan/tembakan, musik tegang/sedih, potongan cepat & adegan sinematik. Tampilan full screen 9:16 (bar hitam dibuang, kamera ikut wajah/gerakan); pilih Latar blur untuk frame utuh. Musik game boleh (ditandai), lagu bervokal tidak."
+      ? "Mencari twist, reveal, kematian, aksi besar & dialog ikonik: komentar bertimestamp, Most replayed, ledakan/tembakan, musik tegang/sedih, potongan cepat & adegan sinematik. Tampilan Bingkai: video di-zoom di tengah dengan bar hitam di atas (logo) dan di bawah (caption), kamera ikut wajah & focal point; Full 9:16 = layar penuh, Latar blur = frame utuh. Musik game boleh (ditandai), lagu bervokal tidak."
       : "Momen dicari dari Most replayed, komentar bertimestamp, chat replay, lonjakan suara, tawa & teriakan."; };
+  const showLogo = (id, src) => { form.logo = id || ""; $("#logo_prev").hidden = !id; $("#logo_clear").hidden = !id;
+    if(src) $("#logo_prev").src = src;
+    try{ id ? localStorage.setItem("autoclip_logo", JSON.stringify({id, src})) : localStorage.removeItem("autoclip_logo"); }catch{} };
+  try{ const l = JSON.parse(localStorage.getItem("autoclip_logo")||"null"); if(l && l.id) showLogo(l.id, l.src); }catch{}
+  $("#logo_file").onchange = async () => { const f=$("#logo_file").files[0]; if(!f) return;
+    if(f.size > 5*1024*1024){ alert("Logo maksimal 5 MB"); return; }
+    const fd = new FormData(); fd.append("file", f);
+    try{ const r = await api("/api/logo",{method:"POST", body:fd});
+      const src = await new Promise(ok=>{ const rd=new FileReader(); rd.onload=()=>ok(rd.result); rd.readAsDataURL(f); });
+      showLogo(r.id, f.size < 400000 ? src : URL.createObjectURL(f));
+    }catch(e){ alert("Logo gagal diunggah: " + (e.message||e)); } };
+  $("#logo_clear").onclick = e => { e.preventDefault(); $("#logo_file").value=""; showLogo(""); };
   const drop=$("#drop"), fi=$("#file");
   drop.onclick = () => fi.click();
   fi.onchange = () => setFile(fi.files[0]);
@@ -283,7 +301,7 @@ async function submit(){
   const opts = {
     lang:$("#lang").value, min_clips:+$("#min_clips").value, max_clips:+$("#max_clips").value,
     content:form.content,
-    min_len:+$("#min_len").value, max_len:+$("#max_len").value, layout:form.layout, style:form.style,
+    min_len:+$("#min_len").value, max_len:+$("#max_len").value, layout:form.layout, style:form.style, logo:form.logo||"",
     highlight:$("#highlight").value, no_hook:!$("#e_hook").checked, no_zoom:!$("#e_zoom").checked,
     no_progress:!$("#e_progress").checked, no_hook_first:!$("#e_hookfirst").checked, no_effects:!$("#e_effects").checked, no_uppercase:!$("#e_upper").checked,
     creator:$("#creator").value.trim(), handle:$("#handle").value.trim(), stream_url:$("#stream_url").value.trim(),

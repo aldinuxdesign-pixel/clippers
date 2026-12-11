@@ -62,12 +62,6 @@ def main(argv=None) -> None:
                 mood=d.get("mood", ""), beats=d.get("beats") or [],
                 voiceover=(me.voiceover if me.voiceover is not None
                            else d.get("voiceover_script", "")))
-    if me.voiceover is None and clip.voiceover.strip() and args.content == "stream":
-        from . import voiceover               # an old line: make it name its source
-        who = data["rights"].get("creator") or {}
-        clip.voiceover = voiceover.credit_line(
-            clip.voiceover, (who.get("name") or who.get("handle", "")).lstrip("@") or
-            "the streamer", "stream" if source.was_live else "video")
     if not clip.voiceover.strip():
         args.no_voiceover = True
     credit = data["rights"].get("credit", "")

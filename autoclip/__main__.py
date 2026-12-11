@@ -84,12 +84,17 @@ def parse_args(argv=None):
                    help="where Whisper runs; auto = GPU if its CUDA libraries work, else CPU")
 
     g = p.add_argument_group("look")
-    g.add_argument("--layout", choices=["auto", "split", "face", "fill", "blur", "center"],
+    g.add_argument("--layout", choices=["auto", "split", "face", "fill", "band", "blur",
+                                        "center"],
                    default="auto",
                    help="auto: split screen (facecam on top, game below) when the stream "
                         "has a facecam, else follow faces, else blurred background. fill: "
                         "full-screen 9:16 without cinematic bars, following faces or "
-                        "movement (default with --content cutscene)")
+                        "movement. band: the same camera in a 1080x960 picture between "
+                        "black bars, logo on top (default with --content cutscene)")
+    g.add_argument("--logo", default="",
+                   help="image (PNG with transparency is best) placed at the top of every "
+                        "clip: centred in the bar above the picture with --layout band")
     g.add_argument("--no-effects", action="store_true",
                    help="no reaction effects (meme text, zooms, shake, flash, sound effects, "
                         "full-face cuts)")
@@ -179,11 +184,15 @@ def parse_args(argv=None):
         a.min_clips = a.max_clips
     if not (a.min_len < a.ideal_len < a.max_len):
         a.ideal_len = (a.min_len + a.max_len) / 2
+    if a.logo:
+        if not Path(a.logo).is_file():
+            die(f"logo not found: {a.logo}")
+        a.logo = str(Path(a.logo).resolve())
     if a.content == "cutscene":
         # cinematic footage: full-screen 9:16 without the black bars, no streamer
         # reactions or mood gate (--layout blur keeps the whole frame instead)
         if a.layout in ("auto", "split", "face"):
-            a.layout = "fill"
+            a.layout = "band"
         a.no_effects = True
         a.no_zoom = True            # a steady camera: no punch-in zooms
         a.any_mood = True
@@ -285,11 +294,6 @@ def main(argv=None) -> None:
         rt = plan["rights"]
         log(f"3/5  Finding the best moments: using the {len(clips)} picked last time "
             "(--resume)")
-        if args.hook_first and not args.no_voiceover:   # narration that names its source
-            from . import voiceover
-            who = rt.get("creator") or {}
-            voiceover.write_scripts(clips, who.get("name") or who.get("handle", ""), lang,
-                                    args.content, "stream" if source.was_live else "video")
         log("4/5  Rights check: from last time")
         fill = [q for c in clips
                 for q in highlights.untranscribed(sig.get("covered"), c.start, c.end)]
@@ -393,8 +397,7 @@ def main(argv=None) -> None:
             log("     warning: --no-credit breaks the house rule 'credit the creator on every clip'")
         if args.hook_first and not args.no_voiceover:
             from . import voiceover
-            voiceover.write_scripts(clips, creator.get("name") or creator.get("handle", ""), lang,
-                                    args.content, "stream" if source.was_live else "video")
+            voiceover.write_scripts(clips, creator.get("name") or creator.get("handle", ""), lang)
             for i, c in enumerate(clips, 1):
                 if c.voiceover:
                     log(f"     narration {i:2d}: {c.voiceover}")

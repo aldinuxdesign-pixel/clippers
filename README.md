@@ -123,9 +123,10 @@ python -m autoclip podcast.mp4 --layout blur --style clean
 | Opsi | Fungsi |
 |---|---|
 | `--min-clips 10 --max-clips 15` | Rentang jumlah klip |
-| `--content cutscene` | Video game playthrough / cutscene: cari twist, reveal, aksi besar, dialog ikonik; musik game boleh, ditandai (lagu bervokal tidak); full screen 9:16 tanpa zoom: bar hitam & subtitle game dibuang, kamera diam per shot saat subjek diam, dan mengikuti subjek yang bergerak dengan halus seperti gimbal (maks. 45% lebar frame per detik). Wajah dicari dengan YuNet (model OpenCV, ±230 KB, diunduh otomatis ke `models/yunet`); shot tanpa wajah dibingkai ke focal point (saliency, garis/bentuk, gerakan) bukan langit kosong. Komposisi golden ratio: subjek kecil di garis 38,2%/61,8%, close-up di tengah. Wajah utama selalu utuh, tidak ada wajah terpotong setengah (wajah yang tidak muat: frame utuh di latar blur). `--layout blur` = selalu frame utuh |
+| `--content cutscene` | Video game playthrough / cutscene: cari twist, reveal, aksi besar, dialog ikonik; musik game boleh, ditandai (lagu bervokal tidak). Default tata letak **band**: video di-zoom di tengah (1080×960) dengan bar hitam di atas (logo `--logo`) dan di bawah (caption); `--layout fill` = full screen 9:16. Tanpa zoom mendadak: bar hitam & subtitle game dibuang, kamera diam per shot saat subjek diam, dan mengikuti subjek yang bergerak dengan halus seperti gimbal (maks. 45% lebar frame per detik). Wajah dicari dengan YuNet (model OpenCV, ±230 KB, diunduh otomatis ke `models/yunet`); shot tanpa wajah dibingkai ke focal point (saliency, garis/bentuk, gerakan) bukan langit kosong. Komposisi golden ratio: subjek kecil di garis 38,2%/61,8%, close-up di tengah. Wajah utama selalu utuh, tidak ada wajah terpotong setengah (wajah yang tidak muat: frame utuh di latar blur). `--layout blur` = selalu frame utuh |
 | `--scan full` | Transkripsi seluruh video panjang (default `auto`: hanya bagian panas) |
 | `--no-comments --no-chat` | Jangan baca komentar / chat replay |
+| `--logo FILE` | Logo (PNG transparan paling bagus) di atas setiap klip: di tengah bar atas untuk layout band, di atas layar untuk layout lain. Di portal: unggah di bawah *Tata letak* |
 | `--no-score` | Ketat: tanpa musik sama sekali. Default: musik instrumental (score game) boleh, klipnya ditandai **potensi copyright**; lagu bervokal selalu dibuang |
 | `--min-len 20 --max-len 60 --ideal-len 35` | Durasi klip (detik) |
 | `--lang id` | Bahasa yang diucapkan (lebih cepat dan akurat daripada deteksi otomatis) |
@@ -248,14 +249,10 @@ yang menemukannya. Tiap jenis punya edit sendiri:
 Maksimal satu efek berat per 5 detik dan 4 beat per klip. Semua efek suara
 dibuat dari rumus (tanpa sampel, jadi bebas hak cipta).
 
-**Narasi pembuka (Kokoro):** tiap klip mendapat komentar narator di awal,
-sebelum klip utama. Di mode stream komentarnya **selalu menyebut sumber** dulu,
-lalu pendapat atau konteks dari clipper (±5–6 detik), misalnya *"From
-IShowSpeed's stream: he really thought this ending was a joke, and chat knew
-better."*. Kalimat yang belum menyebut kreator otomatis diberi awalan *"From
-<kreator>'s stream/video:"*. Ini bagian dari membuat klip menjadi ulasan/komentar
-yang menyebut sumber, tapi **bukan pengganti izin**: simpan kreator ke daftar
-kreator (dengan catatan izin) setelah kamu mendapat izinnya. Suara itu diputar di awal di atas cuplikan reaksi terbesar klip (audio
+**Narasi pembuka (Kokoro):** tiap klip mendapat satu kalimat narator
+(±3 detik), misalnya *"Speed was not ready for what happens next!"*. Narasi
+tidak menyebut sumber video, karena kredit kreator sudah tampil di layar dan
+di deskripsi. Suara itu diputar di awal di atas cuplikan reaksi terbesar klip (audio
 aslinya diredam ke 18%), lalu langsung masuk ke klip dari awal; hook tidak
 diputar ulang. Default suara `am_fenrir` (paling ekspresif) dengan kecepatan 1.15 dan kalimat bersemangat per mood. Script-nya ditulis Claude (atau
 template kalau tanpa AI). Di portal kamu bisa mengedit kalimatnya, memilih suara,

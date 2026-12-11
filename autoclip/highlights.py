@@ -381,12 +381,11 @@ footage plays muted under the narration at the very start, then the clip plays f
 first line, so it must make a viewer want to see how it got there.
 - commentary: 1-2 sentences of the clipper's own take on the moment (a reaction, context \
 or opinion a fan would add), in the same language as the title. Not a summary of the clip.
-- voiceover: what a narrator says at the very start, over the muted hook footage, before \
-the clip plays: real commentary that credits the source, 12-24 words (about 5-6 seconds). \
-First name the source: the creator by name and what the video is (e.g. "From IShowSpeed's \
-GTA 6 stream:"). Then the clipper's own take: an opinion, context a fan would add, or why the \
-moment matters, not only a tease, and without giving the payoff away. Plain spoken words in \
-English, no emoji, hashtags or quotes.
+- voiceover: one short line (6-14 words, about 3 seconds) a narrator says at the very \
+start, over the muted hook footage: the clipper's own reaction or a tease that makes people \
+stay, without giving the payoff away. Do not say where the video comes from (the credit is \
+already on screen and in the description). Plain spoken words in English, no emoji, \
+hashtags or quotes.
 - beats: 1-4 moments inside the clip where the edit reacts, each a transcript line where \
 the streamer visibly reacts, with kind and a meme caption. Kinds: overreact (the streamer \
 screams, jumps or loses it for a second or more; the edit cuts to their face full screen), \
