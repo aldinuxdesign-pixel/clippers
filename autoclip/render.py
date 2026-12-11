@@ -19,8 +19,8 @@ from .common import Clip, Word, log, run
 W, H, FPS = 1080, 1920, 30
 FONTS_DIR = Path(__file__).parent / "fonts"
 FILL_BOTTOM_TRIM = 0.12     # layout fill: share of the picture's bottom left out
-PAN_SPEED = 0.30            # layout fill: a pan moves at most this share of the width a second
-PAN_MIN_S = 1.0             # ... and never takes less than this (eased in and out)
+TRACK_SMOOTH_S = 0.6       # layout fill: how smooth (seconds) the camera follows a moving subject
+TRACK_SPEED = 0.45          # ... at most this share of the width a second
 FILL_MIN_FIT = 0.85         # layout fill: below this share of face moments fitting, show the whole frame
 
 
@@ -78,38 +78,88 @@ def active_area(video: Path, start: float, dur: float, src_w: int, src_h: int):
     return y, h
 
 
-def _face_cascades():
+YUNET_NAME = "face_detection_yunet_2023mar.onnx"
+YUNET_URL = ("https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/"
+             + YUNET_NAME)
+YUNET_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+
+
+def _yunet_model() -> Path | None:
+    """OpenCV's YuNet face detector (opencv_zoo, MIT, ~230 KB), fetched once into
+    models/yunet. It finds the close-ups, turned heads and small faces of game
+    cutscenes that the old Haar cascades miss."""
+    from .transcribe import models_dir
+    d = models_dir() / "yunet"
+    path = d / YUNET_NAME
+    if path.exists():
+        return path
     try:
-        import cv2
-        d = cv2.data.haarcascades
-        front = cv2.CascadeClassifier(d + "haarcascade_frontalface_default.xml")
-        side = cv2.CascadeClassifier(d + "haarcascade_profileface.xml")
-        return cv2, front, side
-    except (ImportError, AttributeError):
-        return None, None, None
+        import hashlib
+        import urllib.request
+        d.mkdir(parents=True, exist_ok=True)
+        log("    downloading the face detector model (~230 KB) ...")
+        data = urllib.request.urlopen(YUNET_URL, timeout=60).read()
+        if hashlib.sha256(data).hexdigest() != YUNET_SHA256:
+            log("    face detector download is corrupt; using the basic detector")
+            return None
+        path.write_bytes(data)
+        return path
+    except Exception as e:
+        log(f"    could not get the face detector ({e}); using the basic detector")
+        return None
 
 
-def _faces_in(cv2, front, side, f) -> list[tuple[float, float]]:
-    """Horizontal extents (x0, x1) of the faces in a grey frame, front and side views,
-    in pixels of that frame. Small background faces are left out."""
-    sw = f.shape[1]
-    mins = (max(14, sw // 30),) * 2
-    boxes = [tuple(b) for b in front.detectMultiScale(f, 1.1, 5, minSize=mins)]
-    boxes += [tuple(b) for b in side.detectMultiScale(f, 1.1, 5, minSize=mins)]
-    flipped = f[:, ::-1].copy()
-    boxes += [(sw - x - w, y, w, h) for x, y, w, h in
-              side.detectMultiScale(flipped, 1.1, 5, minSize=mins)]
-    if not boxes:
-        return []
-    fh = f.shape[0]
-    boxes = [b for b in boxes if b[3] <= fh * 0.8]     # nothing fills the whole height
+class FaceFinder:
+    """Faces in BGR frames: YuNet when it is there, else OpenCV's Haar cascades."""
+
+    def __init__(self):
+        self.cv2 = self.yunet = self.front = self.side = None
+        try:
+            import cv2
+        except ImportError:
+            return
+        self.cv2 = cv2
+        model = _yunet_model() if hasattr(cv2, "FaceDetectorYN") else None
+        if model is not None:
+            try:
+                self.yunet = cv2.FaceDetectorYN.create(str(model), "", (320, 320), 0.5, 0.3, 50)
+            except Exception:
+                self.yunet = None
+        if self.yunet is None:
+            d = cv2.data.haarcascades
+            self.front = cv2.CascadeClassifier(d + "haarcascade_frontalface_default.xml")
+            self.side = cv2.CascadeClassifier(d + "haarcascade_profileface.xml")
+
+    def __bool__(self):
+        return self.cv2 is not None
+
+    def boxes(self, img: np.ndarray) -> list[tuple[int, int, int, int]]:
+        h, w = img.shape[:2]
+        if self.yunet is not None:
+            self.yunet.setInputSize((w, h))
+            _, found = self.yunet.detect(img)
+            return [(int(f[0]), int(f[1]), int(f[2]), int(f[3]))
+                    for f in (found if found is not None else []) if f[2] >= w / 60]
+        g = self.cv2.cvtColor(img, self.cv2.COLOR_BGR2GRAY)
+        mins = (max(14, w // 30),) * 2
+        out = [tuple(b) for b in self.front.detectMultiScale(g, 1.1, 5, minSize=mins)]
+        out += [tuple(b) for b in self.side.detectMultiScale(g, 1.1, 5, minSize=mins)]
+        out += [(w - x - bw, y, bw, bh) for x, y, bw, bh in
+                self.side.detectMultiScale(g[:, ::-1].copy(), 1.1, 5, minSize=mins)]
+        return [b for b in out if b[3] <= h * 0.8]   # Haar's giant boxes are mistakes
+
+
+def _faces_in(finder: FaceFinder, img: np.ndarray) -> list[tuple[float, float]]:
+    """Horizontal extents (x0, x1) of the faces in a frame, in its pixels.
+    Small background faces next to a big one are left out."""
+    boxes = finder.boxes(img)
     if not boxes:
         return []
     big = max(w for _, _, w, _ in boxes)
     spans = sorted((x, x + w) for x, _, w, _ in boxes if w >= big * 0.3)
     merged = [list(spans[0])]
     for a, b in spans[1:]:
-        # the same face found twice (front and side view): boxes mostly overlapping
+        # the same face found twice: boxes mostly overlapping
         ov = merged[-1][1] - a
         if ov > 0.5 * min(b - a, merged[-1][1] - merged[-1][0]):
             merged[-1] = [min(merged[-1][0], a), max(merged[-1][1], b)]
@@ -194,32 +244,129 @@ def _window_options(faces, cw: float, xmax: float):
     return allowed, min(max(pref, 0.0), xmax)
 
 
+PHI = 0.618034
+
+
+def _saliency(f: np.ndarray) -> np.ndarray:
+    """Spectral-residual saliency (Hou & Zhang 2007) of a grey frame, 0..1, at 64 px
+    wide: what stands out from its surroundings (people, machines), not flat sky."""
+    h, w = f.shape
+    sw_, sh_ = 64, max(8, int(round(64 * h / w)))
+    ys = (np.arange(sh_) * h / sh_).astype(int)
+    xs = (np.arange(sw_) * w / sw_).astype(int)
+    small = f[ys][:, xs].astype(np.float32) / 255.0
+    F = np.fft.fft2(small)
+    amp = np.log(np.abs(F) + 1e-6)
+    k = np.ones((3, 3), np.float32) / 9.0
+    pad = np.pad(amp, 1, mode="edge")
+    avg = sum(pad[i:i + amp.shape[0], j:j + amp.shape[1]] * k[i, j]
+              for i in range(3) for j in range(3))
+    sal = np.abs(np.fft.ifft2(np.exp(amp - avg + 1j * np.angle(F)))) ** 2
+    sal = np.convolve(sal.ravel(), np.ones(3) / 3, "same").reshape(sal.shape)
+    return sal / max(float(sal.max()), 1e-9)
+
+
+def _interest(f: np.ndarray, prev, faces) -> np.ndarray:
+    """How much there is to look at in each column of a grey frame (sums to 1):
+    faces most, then what stands out, edges/shapes and movement; sky and flat walls
+    least. The focal points a 9:16 window should keep."""
+    h, w = f.shape
+    sal = _saliency(f).sum(axis=0)
+    sal = np.interp(np.linspace(0, len(sal) - 1, w), np.arange(len(sal)), sal)
+    g = f.astype(np.float32)
+    edges = np.abs(np.diff(g, axis=1, prepend=g[:, :1])) + np.abs(np.diff(g, axis=0, prepend=g[:1]))
+    edges = np.minimum(edges, np.percentile(edges, 99) + 1).sum(axis=0)
+    parts = [sal / max(sal.sum(), 1e-9), 0.6 * edges / max(edges.sum(), 1e-9)]
+    if prev is not None:
+        mo = np.abs(g - prev.astype(np.float32))
+        if 3 < mo.mean() < 60:                          # not a cut, not a still frame
+            mo = mo.sum(axis=0)
+            parts.append(0.8 * mo / max(mo.sum(), 1e-9))
+    face = np.zeros(w, np.float32)
+    for a, b in faces:
+        face[max(0, int(a)):min(w, int(b) + 1)] += 1.0
+    if face.sum():
+        parts.append(3.0 * face / face.sum())
+    prof = np.convolve(sum(parts), np.ones(9) / 9, "same")
+    return prof / max(prof.sum(), 1e-9)
+
+
+def _subject(prof: np.ndarray, faces: list) -> tuple[float, float]:
+    """The shot's main subject as (start, end) in profile columns: its biggest face
+    (median over the shot), else the strongest block of interest."""
+    if faces:
+        c = float(np.median([(a + b) / 2 for a, b in faces]))
+        w = float(np.median([b - a for a, b in faces]))
+        return c - w / 2, c + w / 2
+    pk = int(np.argmax(prof))
+    lim = prof[pk] * 0.5
+    a = pk
+    while a > 0 and prof[a - 1] >= lim:
+        a -= 1
+    b = pk
+    while b < len(prof) - 1 and prof[b + 1] >= lim:
+        b += 1
+    return float(a), float(b + 1)
+
+
+def _best_framing(ivs, prof: np.ndarray, k: float, cw: float, xmax: float,
+                  subject: tuple[float, float]) -> float:
+    """The window position (left edge, source px) inside the allowed set `ivs`:
+    the subject whole, as much else to look at as fits, and composed on the golden
+    ratio: a small subject on a phi line (38.2% or 61.8% across, the open side
+    towards what else is there), a big one (a close-up) in the middle."""
+    csum = np.concatenate([[0.0], np.cumsum(prof)])
+    n = len(prof)
+    wpx = cw / k                                     # window width in profile columns
+    sa, sb = subject
+    sc, sw_ = (sa + sb) / 2, sb - sa
+    lines = [(0.5, 1.0)] if sw_ >= 0.45 * wpx else [(1 - PHI, 1.0), (PHI, 1.0), (0.5, 0.6)]
+    best, bx = -1e9, None
+    for lo, hi in ivs:
+        for x in np.unique(np.concatenate([np.arange(lo, hi + 1e-6, max(2.0, k * 2)), [lo, hi]])):
+            a = x / k
+            ia, ib = int(round(a)), min(n, int(round(a + wpx)))
+            if ib <= ia:
+                continue
+            kept = csum[ib] - csum[ia]               # share of the interest in the window
+            pos = (sc - a) / wpx                     # where the subject sits across it
+            comp = max(wt * np.exp(-((pos - ln) / 0.06) ** 2) for ln, wt in lines)
+            cut = max(0.0, a - sa) + max(0.0, sb - (a + wpx))   # subject outside the window
+            score = kept + 0.25 * comp - 1.5 * cut / max(sw_, 1.0)
+            if score > best:
+                best, bx = score, float(x)
+    return bx if bx is not None else xmax / 2
+
+
 def plan_fill(video: Path, start: float, dur: float, src_w: int, area_y: int, area_h: int,
-              cw: int, sample_fps: float = 4.0) -> dict:
+              cw: int, sample_fps: float = 6.0) -> dict:
     """Where a full-height 9:16 window (width cw) sits over time, like a camera
     operator would place it: the main face whole, no face cut in half, everyone in
     when they fit; the window still for a whole shot when it can be, else a slow
     pan; it only jumps at a cut. No zooming.
     Returns {"path": [(t, x_left)], "fit": share of face moments framed cleanly,
     "cuts": n}."""
-    cv2, front, side = _face_cascades()
+    finder = FaceFinder()
     sw = 480
     sh = int(round(area_h * sw / src_w / 2) * 2)
     p = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}",
                         "-i", str(video), "-vf",
-                        f"crop={src_w}:{area_h}:0:{area_y},fps={sample_fps},scale={sw}:{sh},"
-                        "format=gray", "-f", "rawvideo", "-"], stdout=subprocess.PIPE)
+                        f"crop={src_w}:{area_h}:0:{area_y},fps={sample_fps},scale={sw}:{sh}",
+                        "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE)
     frames = np.frombuffer(p.stdout, dtype=np.uint8)
-    n = len(frames) // (sw * sh)
-    frames = frames[: n * sw * sh].reshape(n, sh, sw)
+    n = len(frames) // (sw * sh * 3)
+    frames = frames[: n * sw * sh * 3].reshape(n, sh, sw, 3)
     k = src_w / sw
     xmax = float(src_w - cw)
     cols = np.arange(sw, dtype=np.float32)
     anywhere = [(0.0, xmax)]
 
-    need, prefer, faced, clean, prev = [], [], [], [], None
-    for f in frames:
-        faces = _faces_in(cv2, front, side, f) if cv2 is not None else []
+    need, prefer, faced, clean, profs, mains, prev = [], [], [], [], [], [], None
+    for img in frames:
+        f = img.mean(axis=2).astype(np.uint8)          # grey, for the picture measures
+        faces = _faces_in(finder, img) if finder else []
+        profs.append(_interest(f, prev, faces))
+        mains.append(max(faces, key=lambda s_: s_[1] - s_[0]) if faces else None)
         ivs, pref = anywhere, None
         if faces:
             # room around each face for hair, ears and a bit of shoulder
@@ -243,7 +390,7 @@ def plan_fill(video: Path, start: float, dur: float, src_w: int, area_y: int, ar
         prefer.append(pref)
         prev = f
     if not need:
-        return {"path": [(0.0, xmax / 2)], "fit": 1.0, "cuts": 0}
+        return {"path": [(0.0, xmax / 2, True)], "fit": 1.0, "cuts": 0}
 
     cuts = _shot_cuts(video, start, dur)
     times = [i / sample_fps for i in range(len(need))]
@@ -267,98 +414,111 @@ def plan_fill(video: Path, start: float, dur: float, src_w: int, area_y: int, ar
             both = anywhere
             for i in keep[:len(keep) - drop]:
                 both = _iv_and(both, need[i])
-        if both:                                        # one framing holds the whole shot
-            pts = [(s0, _iv_near(both, want))]
-        else:                                           # hold still; pan only when a face
-            x = _iv_near(need[hard[0]], want)           # would be cut, then hold again
-            pts = [(s0, x)]
-            for i in hard:
-                if any(lo - 1 <= x <= hi + 1 for lo, hi in need[i]):
-                    continue
-                tgt = _iv_near(need[i], x)
-                if abs(tgt - x) < cw * 0.04:            # a few pixels: not worth a move
-                    continue
-                # an eased move of at least a second, timed to arrive when it is needed
-                # (like an operator who sees it coming), not to start when it is late
-                d = max(PAN_MIN_S, abs(tgt - x) / (cw * PAN_SPEED))
-                t1 = max(times[i], pts[-1][0] + d)
-                t0 = t1 - d
-                keep = pts
-                if len(pts) >= 2 and pts[-1][1] != pts[-2][1] and \
-                        (tgt - x) * (pts[-1][1] - pts[-2][1]) > 0 and t0 - pts[-1][0] < 0.6:
-                    # still moving the same way: one longer move, not a stop and a start
-                    a0, xa = pts[-2]
-                    keep = pts[:-2]
-                    t0 = a0
-                    t1 = a0 + max(PAN_MIN_S, abs(tgt - xa) / (cw * PAN_SPEED), t1 - a0)
-                    x0 = xa
+        if both:                                        # one framing holds the whole shot:
+            prof = np.sum([profs[i] for i in idx], axis=0)   # what the whole shot shows
+            subj = _subject(prof, [mains[i] for i in idx if mains[i] is not None])
+            pts = [(s0, _best_framing(both, prof, k, cw, xmax, subj), True)]
+        else:
+            # the subject moves through the shot: track it like a camera on a gimbal.
+            # Aim every sample at the main face (inside what keeps all faces whole),
+            # then smooth that both ways in time, so the camera starts moving a little
+            # before the subject does and never jitters, and cap its speed.
+            aim = []
+            for i in idx:
+                if faced[i] and need[i] and mains[i] is not None:
+                    c = (mains[i][0] + mains[i][1]) / 2 * k - cw / 2
+                    aim.append(_iv_near(need[i], min(max(c, 0.0), xmax)))
                 else:
-                    x0 = x
-                if t1 > s1 - 0.05:
-                    continue                            # no time for a calm move before the cut
-                pts = keep + [(t0, x0), (t1, tgt)]
-                x = tgt
+                    aim.append(None)
+            known = [j for j, v in enumerate(aim) if v is not None]
+            xs = np.interp(np.arange(len(aim)), known, [aim[j] for j in known])
+            vmax = cw * TRACK_SPEED / sample_fps
+
+            def smooth(v, sec):
+                sig = max(sec * sample_fps, 0.5)
+                ker = np.exp(-0.5 * (np.arange(-int(3 * sig), int(3 * sig) + 1) / sig) ** 2)
+                v = np.convolve(np.pad(v, len(ker) // 2, mode="edge"), ker / ker.sum(), "valid")
+                fwd, bwd = v.copy(), v.copy()
+                for j in range(1, len(v)):
+                    fwd[j] = fwd[j - 1] + max(-vmax, min(vmax, fwd[j] - fwd[j - 1]))
+                for j in range(len(v) - 2, -1, -1):
+                    bwd[j] = bwd[j + 1] + max(-vmax, min(vmax, bwd[j] - bwd[j + 1]))
+                return np.clip((fwd + bwd) / 2, 0.0, xmax)
+
+            xs = smooth(xs, TRACK_SMOOTH_S)
+            # smoothing rounds the corners; pull the path back to where no face is
+            # cut and smooth again, a few times: smooth and still keeping faces whole
+            for sec in (0.4, 0.3, 0.25, 0.2):
+                tgt = xs.copy()
+                for j, i in enumerate(idx):
+                    if faced[i] and need[i]:
+                        tgt[j] = _iv_near(need[i], xs[j])
+                xs = smooth(tgt, sec)
+            track = [(s0, float(xs[0]), False)] + [
+                (max(s0, times[i]), float(v), False) for i, v in zip(idx, xs)]
+            track.append((s1 - 0.002 if s1 < dur else dur, float(xs[-1]), False))
+            pts = _simplify(track, tol=1.5)
         if path and s0 > 0:                            # cut: hold the old framing up to it
-            path.append((max(path[-1][0], s0 - 0.001), path[-1][1]))
+            path.append((max(path[-1][0], s0 - 0.001), path[-1][1], True))
         path += pts
     for j in range(1, len(path)):                      # rounding must not go back in time
         if path[j][0] < path[j - 1][0]:
-            path[j] = (path[j - 1][0], path[j][1])
+            path[j] = (path[j - 1][0],) + tuple(path[j][1:])
     face_n = sum(faced)
     return {"path": path, "fit": (sum(clean) / face_n) if face_n else 1.0,
             "cuts": len(cuts)}
 
 
-def _simplify(path, tol: float = 3.0, limit: int = 90):
-    """Fewer points on the same path (straight stretches become one segment)."""
-    def rdp(pts, tol):
-        if len(pts) < 3:
-            return pts
-        (t0, x0), (t1, x1) = pts[0], pts[-1]
-        best, bi = -1.0, 0
-        for i in range(1, len(pts) - 1):
-            t, x = pts[i]
-            exp = x0 + (x1 - x0) * (t - t0) / (t1 - t0) if t1 > t0 else x0
-            if abs(x - exp) > best:
-                best, bi = abs(x - exp), i
-        if best <= tol:
-            return [pts[0], pts[-1]]
-        return rdp(pts[:bi + 1], tol)[:-1] + rdp(pts[bi:], tol)
-    out = rdp(path, tol)
-    while len(out) > limit:
-        tol *= 1.6
-        out = rdp(path, tol)
-    return out
+def _simplify(path, tol: float = 1.5):
+    """Fewer points on the same path: straight stretches of a tracked move become
+    one segment. Points are (t, x, eased)."""
+    if len(path) < 3:
+        return list(path)
+    (t0, x0, _), (t1, x1, _) = path[0], path[-1]
+    best, bi = -1.0, 0
+    for i in range(1, len(path) - 1):
+        t, x = path[i][0], path[i][1]
+        exp = x0 + (x1 - x0) * (t - t0) / (t1 - t0) if t1 > t0 else x0
+        if abs(x - exp) > best:
+            best, bi = abs(x - exp), i
+    if best <= tol:
+        return [path[0], path[-1]]
+    return _simplify(path[:bi + 1], tol)[:-1] + _simplify(path[bi:], tol)
+
+
+def _path_at(path, t: float) -> float:
+    """x of the window path at time t (eased or straight, as each segment says)."""
+    if t <= path[0][0]:
+        return path[0][1]
+    for (t0, x0, _), (t1, x1, eased) in zip(path, path[1:]):
+        if t0 <= t <= t1:
+            if t1 <= t0:
+                return x1
+            u = (t - t0) / (t1 - t0)
+            return x0 + (x1 - x0) * (u * u * (3 - 2 * u) if eased else u)
+    return path[-1][1]
 
 
 def shift_path(path, offset: float, length: float):
     """The window path for a sub-range [offset, offset+length] of the clip."""
-    def at(t):
-        if t <= path[0][0]:
-            return path[0][1]
-        for (t0, x0), (t1, x1) in zip(path, path[1:]):
-            if t0 <= t <= t1:
-                if t1 <= t0:
-                    return x1
-                u = (t - t0) / (t1 - t0)
-                return x0 + (x1 - x0) * u * u * (3 - 2 * u)
-        return path[-1][1]
-    return [(0.0, at(offset))] + [(t - offset, x) for t, x in path
-                                  if offset < t < offset + length]
+    return [(0.0, _path_at(path, offset), True)] + [
+        (t - offset, x, e) for t, x, e in path if offset < t < offset + length]
 
 
 def path_expr(path) -> str:
     """ffmpeg expression for x at time t, following the path (eased in between).
     A balanced tree of if()s: a long path nested one by one is too deep for ffmpeg."""
     segs = []
-    for (t0, x0), (t1, x1) in zip(path, path[1:]):
+    for (t0, x0, _), (t1, x1, eased) in zip(path, path[1:]):
         if t1 - t0 < 1e-6:
             continue
         if abs(x1 - x0) < 0.5:
             segs.append((t1, f"{x0:.1f}"))
-        else:
-            u = f"(t-{t0:.3f})/{t1 - t0:.3f}"               # smoothstep: ease in and out
+        elif eased:                                         # a pan: ease in and out
+            u = f"(t-{t0:.3f})/{t1 - t0:.3f}"
             segs.append((t1, f"{x0:.1f}+({x1 - x0:.1f})*{u}*{u}*(3-2*{u})"))
+        else:                                               # part of a smooth track
+            segs.append((t1, f"{x0:.1f}+({x1 - x0:.1f})*(t-{t0:.3f})/{t1 - t0:.3f}"))
     last = f"{path[-1][1]:.1f}"
 
     def tree(lo, hi):                     # segments lo..hi-1, then `last` after them

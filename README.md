@@ -123,7 +123,7 @@ python -m autoclip podcast.mp4 --layout blur --style clean
 | Opsi | Fungsi |
 |---|---|
 | `--min-clips 10 --max-clips 15` | Rentang jumlah klip |
-| `--content cutscene` | Video game playthrough / cutscene: cari twist, reveal, aksi besar, dialog ikonik; musik game boleh, ditandai (lagu bervokal tidak); full screen 9:16 tanpa zoom: bar hitam & subtitle game dibuang, kamera diam per shot dan hanya bergeser halus supaya wajah utama utuh dan tidak ada wajah terpotong setengah (wajah yang tidak muat: frame utuh di latar blur). `--layout blur` = selalu frame utuh |
+| `--content cutscene` | Video game playthrough / cutscene: cari twist, reveal, aksi besar, dialog ikonik; musik game boleh, ditandai (lagu bervokal tidak); full screen 9:16 tanpa zoom: bar hitam & subtitle game dibuang, kamera diam per shot saat subjek diam, dan mengikuti subjek yang bergerak dengan halus seperti gimbal (maks. 45% lebar frame per detik). Wajah dicari dengan YuNet (model OpenCV, ±230 KB, diunduh otomatis ke `models/yunet`); shot tanpa wajah dibingkai ke focal point (saliency, garis/bentuk, gerakan) bukan langit kosong. Komposisi golden ratio: subjek kecil di garis 38,2%/61,8%, close-up di tengah. Wajah utama selalu utuh, tidak ada wajah terpotong setengah (wajah yang tidak muat: frame utuh di latar blur). `--layout blur` = selalu frame utuh |
 | `--scan full` | Transkripsi seluruh video panjang (default `auto`: hanya bagian panas) |
 | `--no-comments --no-chat` | Jangan baca komentar / chat replay |
 | `--no-score` | Ketat: tanpa musik sama sekali. Default: musik instrumental (score game) boleh, klipnya ditandai **potensi copyright**; lagu bervokal selalu dibuang |
