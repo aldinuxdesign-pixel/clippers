@@ -71,6 +71,9 @@ def compliance(clips, rights: dict, args, extra: list[dict]) -> list[dict]:
     teasers = sum(1 for e in extra if e.get("hook_first"))
     with_comment = sum(1 for c in clips if c.commentary)
     narrated = sum(1 for e in extra if e.get("voiceover"))
+    split = sum(1 for e in extra if e.get("layout") == "split")
+    fx_n = sum(1 for e in extra if e.get("beats"))
+    faces = sum(1 for e in extra if e.get("face_cuts"))
     music_checked = all(c.music.get("checked") for c in clips) if clips else False
     music_hits = [i + 1 for i, c in enumerate(clips) if c.music.get("seconds", 0) > 0]
     out = []
@@ -85,9 +88,13 @@ def compliance(clips, rights: dict, args, extra: list[dict]) -> list[dict]:
         out[-1]["status"] = "warn"
     out.append({"rule": "transform",
                 "status": "ok" if (teasers and (with_comment == n or narrated == n)) else "todo",
-                "note": f"Editing sendiri: hook di awal di {teasers}/{n} klip, narasi komentar "
-                        f"(Kokoro) di {narrated}/{n} klip, caption per kata"
-                        f"{'' if args.no_zoom else ', zoom'}. Komentar: {with_comment}/{n} klip"
+                "note": f"Editing sendiri: narasi komentar (Kokoro) di atas cuplikan hook di "
+                        f"{narrated}/{n} klip, caption per kata"
+                        f"{'' if args.no_zoom else ', zoom'}"
+                        + (f", split facecam di {split}/{n} klip" if split else "")
+                        + (f", efek reaksi di {fx_n}/{n} klip" if fx_n else "")
+                        + (f", full-face saat overreact di {faces}/{n} klip" if faces else "")
+                        + f". Komentar: {with_comment}/{n} klip"
                         + ("" if with_comment == n else " (tulis komentarmu sendiri di portal)") + "."})
     out.append({"rule": "music",
                 "status": "ok" if music_checked and not music_hits else "warn",
@@ -135,6 +142,7 @@ def write_outputs(outdir: Path, source, clips, rights: dict, extra: list[dict], 
             "description": c.description, "commentary": c.commentary,
             "emphasis": c.emphasis, "voiceover_script": c.voiceover,
             "mood": c.mood, "mood_strength": round(c.mood_strength, 2),
+            "replay": round(c.replay, 2),
             "hashtags": post["parts"]["hashtags"], "music": c.music,
             "post": post, "post_text": post["tiktok"], **ex})
     (outdir / "clips.json").write_text(json.dumps(data, indent=2, ensure_ascii=False),

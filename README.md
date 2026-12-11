@@ -100,15 +100,16 @@ python -m autoclip podcast.mp4 --layout blur --style clean
 | `--transcriber captions` | Pakai caption YouTube (cepat) daripada Whisper (akurat) |
 | `--whisper-model large-v3` | Model Whisper. Default `auto`: `large-v3-turbo` di GPU, `small` di CPU |
 | `--device cpu` | Paksa Whisper di CPU (`auto` = GPU kalau library CUDA-nya ada) |
-| `--layout auto/face/blur/center` | Cara mengubah ke vertikal |
+| `--layout auto/split/face/blur/center` | Cara mengubah ke vertikal (`auto`: split facecam kalau stream punya facecam) |
+| `--no-effects` | Tanpa efek reaksi (teks meme, zoom, shake, flash, SFX, full-face) |
 | `--style bold/clean/minimal` | Gaya caption |
 | `--highlight FFD60A` | Warna kata aktif (hex) |
 | `--words-per-line 3` | Jumlah kata per baris caption |
 | `--creator "IShowSpeed" --handle @IShowSpeed` | Kreator yang dikredit (default: dari video) |
 | `--stream-url LINK` | Link stream/VOD asli untuk kredit (default: link video yang dipotong) |
-| `--no-hook-first` | Jangan putar momen terbaik klip di awal |
-| `--hook-min 3 --hook-max 10` | Panjang hook di awal (detik) |
-| `--transition fade` | Transisi hook → klip: `fade`, `fadeblack`, `fadewhite`, `zoomin`, `smoothleft`, … |
+| `--no-hook-first` | Tanpa narasi pembuka di atas cuplikan hook |
+| `--hook-min 3 --hook-max 10` | Panjang momen hook yang dicari (detik) |
+| `--transition fade` | Transisi narasi → klip: `fade`, `fadeblack`, `fadewhite`, `zoomin`, `smoothleft`, … |
 | `--music-threshold 0.35 --music-seconds 2` | Kepekaan pendeteksi musik |
 | `--no-hook --no-zoom --no-progress` | Matikan efek tertentu |
 | `--no-ai` | Jangan pakai Claude |
@@ -160,9 +161,10 @@ Yang dilakukan tool ini (aturan rumah, berlaku untuk **semua** kreator):
 1. **Kredit kreator di setiap klip:** "Credit: Nama (@handle)" tampil di video
    sepanjang klip, dan setiap caption memuat nama, @handle, dan link stream asli
    (dengan timestamp momen itu kalau link-nya video yang sama).
-2. **Editing sendiri, bukan repost:** momen terbaik klip diputar dulu sebagai
-   hook (3–10 detik), lalu transisi halus ke klip utuh. Ditambah caption per
-   kata, zoom, judul, dan kolom **komentar kamu** yang masuk ke caption posting.
+2. **Editing sendiri, bukan repost:** narasi Kokoro di awal di atas cuplikan
+   momen terbaik (tanpa suara aslinya), lalu langsung masuk ke klip dari awal.
+   Ditambah split-screen facecam, efek reaksi, caption per kata, judul, dan kolom
+   **komentar kamu** yang masuk ke caption posting.
 3. **Tanpa musik pihak ketiga:** pendeteksi musik (PANNs CNN14) memeriksa tiap
    detik audio; momen yang ada musiknya tidak dipilih, dan sisanya ditandai di
    laporan. Footage pihak ketiga (TV, film, video kreator lain) tetap cek manual.
@@ -171,7 +173,7 @@ Yang dilakukan tool ini (aturan rumah, berlaku untuk **semua** kreator):
    kamu tahu persis apa yang harus diturunkan.
 
 **Kualitas klip: hanya momen bermood.** Tanpa AI, tiap kandidat diberi skor mood
-**lucu, sedih, canggung, bingung, kaget**. Skornya dari suara (tawa, isak/desah,
+**lucu, sedih, canggung, bingung, kaget, wholesome**. Skornya dari suara (tawa, isak/desah,
 teriakan, terkesiap; model PANNs yang sama dengan pendeteksi musik), kata-kata
 streamer ("haha", "bro what", "I'm sorry", "wkwk", "huh?"), dan jeda canggung.
 Momen tanpa mood yang jelas dibuang (`--mood-min 0.4`, `--moods funny,shocked`,
@@ -190,10 +192,35 @@ transkripnya dan hanya memilih momen yang benar-benar lucu/sedih/canggung.
   di judul dan deskripsi (`--no-bleep` untuk mematikan). Daftar kata: Inggris +
   Indonesia/Jawa/Melayu.
 
-**Narasi komentar sebelum hook (Kokoro):** tiap klip mendapat satu kalimat
+**Split-screen facecam:** kalau stream punya kotak webcam (facecam), letaknya
+dicari otomatis (wajah yang selalu di tempat yang sama + piksel yang tidak
+berubah), lalu klip dibuat split: facecam di atas (1080×768), gameplay di bawah
+(1080×1152), caption di garis tengah. Saat facecam tertutup (cutscene layar
+penuh), klip itu pakai seluruh frame.
+
+**Efek reaksi per momen (beat):** di dalam klip dicari detik saat streamer
+bereaksi. Claude menandai baris + jenisnya; suara (teriakan, terkesiap, tawa,
+tangis dari PANNs) menentukan detik tepatnya. Tanpa Claude, suara dan kata kunci
+yang menemukannya. Tiap jenis punya edit sendiri:
+
+| Beat | Edit |
+|---|---|
+| shocked | snap zoom 118%, shake 10 px, kilat putih, boom, *shocked* |
+| overreact | pindah ke wajah penuh (facecam) selama teriakan, shake 24 px, kilat, boom, *SHOCKED*; kembali ke split sesudahnya |
+| hype | sama seperti overreact kalau berteriak, warna lebih tajam, *LET'S GOOO* |
+| laugh / confused | zoom halus 110%, boing (confused), *laughing* / *confused* |
+| awkward | zoom pelan ke 115%, jangkrik, *awkward silence* |
+| sad | hitam-putih + vignette, dorongan pelan, *sad* |
+| wholesome | warna hangat + vignette lembut, chime, *wholesome* |
+
+Maksimal satu efek berat per 5 detik dan 4 beat per klip. Semua efek suara
+dibuat dari rumus (tanpa sampel, jadi bebas hak cipta).
+
+**Narasi pembuka (Kokoro):** tiap klip mendapat satu kalimat
 narator (±3 detik), misalnya *"IShowSpeed was not ready for what happens
-next."*. Suara itu diputar di atas beberapa detik sebelum momen hook, audio asli
-diredam ke 18%, lalu hook diputar penuh. Default suara `am_fenrir` (paling ekspresif) dengan kecepatan 1.15 dan kalimat bersemangat per mood. Script-nya ditulis Claude (atau
+next."*. Suara itu diputar di awal di atas cuplikan reaksi terbesar klip (audio
+aslinya diredam ke 18%), lalu langsung masuk ke klip dari awal; hook tidak
+diputar ulang. Default suara `am_fenrir` (paling ekspresif) dengan kecepatan 1.15 dan kalimat bersemangat per mood. Script-nya ditulis Claude (atau
 template kalau tanpa AI). Di portal kamu bisa mengedit kalimatnya, memilih suara,
 lalu klik **Render ulang** untuk klip itu saja. Butuh
 `pip install -r requirements-voice.txt` (model ±330 MB ke `models/kokoro`).

@@ -61,6 +61,12 @@ TEMPLATES = {
         "Nobody expected this, not even {n}!",
         "Turn your sound up for this one!",
     ],
+    "wholesome": [
+        "This is the sweetest side of {n} you'll ever see!",
+        "Okay, this moment from {n} is pure wholesome!",
+        "{n} just made everybody's day with this!",
+        "Faith in humanity restored, watch this!",
+    ],
 }
 TEMPLATES["any"] = [t for k in ("shocked", "funny", "confused") for t in TEMPLATES[k]]
 TEMPLATES_EN = TEMPLATES["any"]

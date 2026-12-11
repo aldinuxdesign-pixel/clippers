@@ -167,8 +167,29 @@ def chunk_words(words: list[Word], max_words: int, max_chars: int = 22):
     return chunks
 
 
+TOP = 768              # split screen: facecam panel height (40%), gameplay below
+
+
+def _layout_pos(layout: str, t: float, face_win, kind: str) -> tuple[int, int] | None:
+    """Where captions ('cap') or meme text ('meme') go at time t, or None = style default."""
+    in_face = any(a <= t < b for a, b in face_win)
+    if layout == "split":
+        if in_face:
+            return (540, 1560) if kind == "cap" else (540, 1330)
+        return (540, TOP) if kind == "cap" else (800, 560)
+    if kind == "meme":
+        return (540, 640)
+    return None
+
+
+MEME_COLOR = {"overreact": "FFD60A", "laugh": "FFD60A", "sad": "9EC5FF",
+              "wholesome": "FF8FC7", "hype": "3DFF8B"}
+
+
 def build_ass(words: list[Word], dur: float, clip: Clip, credit: str, args,
-              teaser: float | None = None) -> str:
+              intro: float = 0.0, layout: str = "blur", face_win=(), beats=()) -> str:
+    """Captions, title, meme text and credit. intro = seconds of narration at the start
+    (the title shows over it); face_win / beats are in output time."""
     st = args.style
     fs = {"bold": 86, "clean": 70, "minimal": 60}[st]
     outline = {"bold": 7, "clean": 5, "minimal": 3}[st]
@@ -186,12 +207,17 @@ def build_ass(words: list[Word], dur: float, clip: Clip, credit: str, args,
         f"100,100,0,0,3,22,0,8,90,90,250,1",
         f"Style: Credit,{args.font},40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,"
         f"100,100,1,0,1,3,1,2,60,60,64,1",
+        f"Style: Meme,{args.font},80,&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,"
+        f"100,100,1,0,1,6,3,5,40,40,40,1",
         "", "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
 
     def ev(a, b, style, text, layer=0):
         lines.append(f"Dialogue: {layer},{_ass_time(a)},{_ass_time(b)},{style},,0,0,0,,{text}")
+
+    def at(x, y, an=5):
+        return f"{{\\an{an}\\pos({x},{y})}}"
 
     if not args.no_captions:
         emphasis = {re.sub(r"\W", "", e.lower()) for e in clip.emphasis}
@@ -205,6 +231,10 @@ def build_ass(words: list[Word], dur: float, clip: Clip, credit: str, args,
                 if st != "minimal":
                     t = re.sub(r"[.,;:]+$", "", t)
                 toks.append(t.upper() if args.uppercase else t)
+            pos = _layout_pos(layout, ch[0].start, face_win, "cap")
+            if pos and intro and ch[0].start < intro:          # under the title box
+                pos = (540, TOP + 250)
+            lead = at(*pos) if pos else ""
             for k, w in enumerate(ch):
                 a = ch[0].start if k == 0 else w.start
                 b = ch[k + 1].start if k + 1 < len(ch) else ch_end
@@ -220,12 +250,26 @@ def build_ass(words: list[Word], dur: float, clip: Clip, credit: str, args,
                     else:
                         parts.append(t)
                 pop = "{\\fscx88\\fscy88\\t(0,90,\\fscx100\\fscy100)}" if k == 0 else ""
-                ev(a, b, "Cap", pop + " ".join(parts))
+                ev(a, b, "Cap", lead + pop + " ".join(parts))
 
     if clip.hook and not args.no_hook:
-        shown = teaser if teaser else (clip.hook_len if clip.has_hook_first else args.hook_seconds)
+        shown = intro + 0.8 if intro else args.hook_seconds
+        lead = at(540, TOP) if layout == "split" else ""
         ev(0.0, min(max(shown, 1.0), dur), "Hook",
-           "{\\fad(120,250)}" + _wrap(_clean(clip.hook.upper()), 22), layer=2)
+           lead + "{\\fad(120,250)}" + _wrap(_clean(clip.hook.upper()), 22), layer=2)
+    for b in beats:
+        a = b["at"]
+        long = b["kind"] in ("sad", "wholesome", "awkward")
+        e = min(dur - 0.1, a + (2.2 if long else 1.3))
+        if e - a < 0.4:
+            continue
+        x, y = _layout_pos(layout, a + 0.05, face_win, "meme") or (540, 640)
+        big = b["kind"] in ("overreact", "hype")
+        col = MEME_COLOR.get(b["kind"])
+        style = (f"{{\\an5\\pos({x},{y})\\frz{-4 if big else 6}"
+                 + (f"\\c{_bgr(col)}" if col else "") + ("\\fs118" if big else "")
+                 + "\\fscx70\\fscy70\\t(0,130,\\fscx100\\fscy100)\\fad(0,220)}")
+        ev(a, e, "Meme", style + _clean(b["text"]), layer=3)
     if credit:
         ev(0.0, dur, "Credit", _clean(credit), layer=1)
     return "\n".join(lines) + "\n"
@@ -274,8 +318,8 @@ def ff_path(p) -> str:
     s = re.sub(r"([\\':])", r"\\\1", s)
     return re.sub(r"([\\'\[\],;])", r"\\\1", s)
 
-
 VO_DELAY = 0.15        # narration starts this long after the clip
+INTRO_TAIL = 0.45      # footage after the narration ends, before the clip starts
 
 
 def _words_between(words: list[Word], a: float, b: float, shift: float) -> list[Word]:
@@ -307,47 +351,178 @@ def _bleep(inp: str, out: str, iv: list[tuple[float, float]], dur: float, tag: s
             f"[{tag}m][{tag}s]amix=inputs=2:duration=first:normalize=0[{out}]")
 
 
+def _intro_window(clip: Clip, loud_all, length: float) -> float:
+    """Start of the footage under the narration: the clip's biggest reaction (a scream
+    or shock beat), else its best moment (the hook) centred on its loudest second.
+    Kept inside the clip, which is checked for music and unsafe content."""
+    a, b = (clip.hook_start, clip.hook_end) if clip.has_hook_first else (clip.start, clip.end)
+    peak = (a + b) / 2
+    rank = {"overreact": 3, "hype": 3, "shocked": 2}
+    big = sorted((b_ for b_ in clip.beats if b_["kind"] in rank),
+                 key=lambda b_: (-rank[b_["kind"]] - (1 if b_.get("face") else 0), b_["t"]))
+    if big:
+        return float(min(max(big[0]["t"] + 0.6 - 0.5 * length, clip.start),
+                         max(clip.start, clip.end - length)))
+    if loud_all is not None:
+        seg = loud_all[int(a):int(np.ceil(b))]
+        if len(seg):
+            peak = int(a) + int(np.argmax(seg)) + 0.5
+    lo, hi = clip.start, max(clip.start, clip.end - length)
+    return float(min(max(peak - 0.55 * length, lo), hi))
+
+
+# ------------------------------------------------------------------ split screen
+
+def split_filter(src_w: int, src_h: int, cam: dict, face_x: float, inp: str, out: str,
+                 face_win=(), divider: str = "FFD60A") -> str:
+    """Facecam on top (1080x768), gameplay below (1080x1152); during face_win
+    (input time) the face fills the whole screen."""
+    cx0, cy0, cw0, ch0 = cam["x"], cam["y"], cam["w"], cam["h"]
+    face_px = cx0 + face_x * cw0
+    # top panel: the cam cropped to the panel's shape around the face
+    tw = min(cw0, int(ch0 * W / TOP) // 2 * 2)
+    th = ch0 if tw < cw0 else min(ch0, int(cw0 * TOP / W) // 2 * 2)
+    tx = int(min(max(face_px - tw / 2, cx0), cx0 + cw0 - tw))
+    ty = cy0 + (ch0 - th) // 2
+    # bottom panel: the game, moved off the cam if they overlap
+    gw = min(src_w, int(src_h * W / (H - TOP)) // 2 * 2)
+    gx = (src_w - gw) // 2
+    if cx0 < gx + gw and cx0 + cw0 > gx:
+        gx = (min(src_w - gw, cx0 + cw0) if cx0 + cw0 / 2 < src_w / 2
+              else max(0, cx0 - gw))
+    n = 2 + len(face_win)
+    parts = [f"[{inp}]split={n}[{out}a][{out}b]" + "".join(f"[{out}c{k}]"
+                                                             for k in range(len(face_win))),
+             f"[{out}a]crop={tw}:{th}:{tx}:{ty},scale={W}:{TOP}:flags=lanczos,"
+             f"unsharp=5:5:0.5[{out}t]",
+             f"[{out}b]crop={gw}:{src_h}:{gx}:0,scale={W}:{H - TOP}:flags=lanczos[{out}g]",
+             f"[{out}t][{out}g]vstack=inputs=2,drawbox=x=0:y={TOP - 3}:w={W}:h=6:"
+             f"color=0x{divider}:t=fill,setsar=1" + (f"[{out}s]" if face_win else f"[{out}]")]
+    if face_win:
+        # the face is only made for its own seconds (an 8x upscale is costly)
+        fh = ch0
+        fw = min(cw0, int(fh * 9 / 16) // 2 * 2)
+        fx = int(min(max(face_px - fw / 2, cx0), cx0 + cw0 - fw))
+        cur = f"{out}s"
+        for k, (a, b) in enumerate(face_win):
+            parts.append(f"[{out}c{k}]trim=start={a:.3f}:end={b:.3f},crop={fw}:{fh}:{fx}:{cy0},"
+                         f"scale={W}:{H}:flags=lanczos,unsharp=5:5:0.9,setsar=1[{out}f{k}]")
+            nxt = out if k == len(face_win) - 1 else f"{out}o{k}"
+            parts.append(f"[{cur}][{out}f{k}]overlay=0:0:eof_action=pass[{nxt}]")
+            cur = nxt
+    return ";".join(parts)
+
+
+# ------------------------------------------------------------------ effects
+
+def _bump(t0: float, rise: float, hold: float, fall: float, peak: float) -> str:
+    """`peak` from t0+rise to t0+rise+hold, linear ramps either side, 0 elsewhere
+    (zoompan input time `it`)."""
+    rise, fall = max(rise, 0.001), max(fall, 0.001)
+    return (f"{peak:.4f}*clip((it-{t0:.3f})/{rise:.3f}\\,0\\,1)"
+            f"*clip(({t0 + rise + hold + fall:.3f}-it)/{fall:.3f}\\,0\\,1)")
+
+
+def _shake(t0: float, amp: float, d: float, w: float) -> str:
+    return (f"{amp:.1f}*exp(-(it-{t0:.3f})*{4.0 / d:.2f})*sin((it-{t0:.3f})*{w:.1f})"
+            f"*between(it\\,{t0:.3f}\\,{t0 + d:.3f})")
+
+
+SFX_OF = {"shocked": "boom", "overreact": "boom", "hype": "boom", "confused": "boing",
+          "awkward": "crickets", "wholesome": "chime"}
+SFX_VOL = {"boom": 0.55, "whoosh": 0.35, "chime": 0.35, "crickets": 0.3, "boing": 0.4}
+
+
+def effects_plan(beats: list[dict], layout: str, dur: float):
+    """zoom terms, shake terms (x, y), grade windows, flash times and sound effects
+    for the beats (output time)."""
+    zoom, sx, sy, grades, flashes, sounds = [], [], [], [], [], []
+    for b in beats:
+        a, u, k = b["at"], max(b["until"], b["at"] + 0.5), b["kind"]
+        if k == "shocked":
+            zoom.append(_bump(a, 0.067, 0.7, 0.3, 0.18))
+            sx.append(_shake(a, 10, 0.35, 71))
+            sy.append(_shake(a, 8, 0.35, 53))
+            flashes.append(a)
+        elif k in ("overreact", "hype"):
+            if k == "hype":
+                grades.append(("hype", a, min(u, a + 2.5)))
+            if layout == "split" and (k == "overreact" or b.get("face")):
+                # the cut to the face already zooms in
+                zoom.append(_bump(a, 0.001, 0.0, 0.14, 0.08))
+            else:
+                zoom.append(_bump(a, 0.067, max(0.3, min(u - a, 2.0) - 0.4), 0.35,
+                                  0.25 if k == "overreact" else 0.15))
+            zoom.append(_bump(a, 0.001, 0.45, 0.1, 0.05))      # room for the shake
+            sx.append(_shake(a, 24, 0.45, 67))
+            sy.append(_shake(a, 18, 0.45, 49))
+            flashes.append(a)
+        elif k in ("laugh", "confused"):
+            zoom.append(_bump(a, 0.35, 0.9, 0.4, 0.10))
+        elif k == "awkward":
+            zoom.append(_bump(a, 2.0, max(0.0, u - a - 2.0), 0.5, 0.15))
+        elif k == "sad":
+            zoom.append(_bump(a, 4.0, max(0.0, u - a - 4.0), 0.6, 0.08))
+            grades.append(("sad", a, u))
+        elif k == "wholesome":
+            zoom.append(_bump(a, 3.5, max(0.0, u - a - 3.5), 0.6, 0.06))
+            grades.append(("wholesome", a, u))
+        if k in SFX_OF and a < dur - 0.3:
+            sounds.append((a + (0.3 if k == "awkward" else 0.0), SFX_OF[k]))
+    return zoom, sx, sy, grades, flashes, sounds
+
+
+def _grade_filters(grades) -> list[str]:
+    out = []
+    for kind, a, b in grades:
+        en = f"enable='between(t\\,{a:.3f}\\,{b:.3f})'"
+        if kind == "sad":
+            out += [f"hue=s=0:{en}", f"vignette=angle=PI/4:{en}"]
+        elif kind == "hype":
+            out += [f"eq=saturation=1.3:contrast=1.08:{en}"]
+        elif kind == "wholesome":
+            out += [f"colorbalance=rs=0.08:gs=0.02:bs=-0.07:rm=0.05:bm=-0.04:{en}",
+                    f"eq=saturation=1.12:{en}", f"vignette=angle=PI/6:{en}"]
+    return out
+
+
+# ------------------------------------------------------------------ render
+
 def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
-                loud_all: np.ndarray | None, hype: list[str], args, lang: str = "en") -> dict:
-    """Renders [hook teaser] -> smooth transition -> [whole clip], or just the clip."""
+                loud_all: np.ndarray | None, hype: list[str], args, lang: str = "en",
+                facecam: dict | None = None) -> dict:
+    """[narration over muted footage of the best moment] -> the clip from its start,
+    in split screen when the stream has a facecam, with reaction effects on its beats."""
+    from . import safety
     main_len = clip.duration
-    hook = clip.has_hook_first
-    T = min(args.transition_seconds, clip.hook_len / 2) if hook else 0.0
-    # narrator line (Kokoro) over the footage just before the hook moment
-    vo, lead = None, 0.0
-    if hook:
+    vo = None
+    if args.hook_first and not args.no_voiceover:
         from . import voiceover
         vo = voiceover.prepare(clip, out, args, lang)
-        if vo:
-            lead = min(vo["dur"] + VO_DELAY + 0.35, clip.hook_start)
-            if lead < vo["dur"] + VO_DELAY:
-                log("    no narration: not enough footage before the hook")
-                vo["wav"].unlink(missing_ok=True)
-                vo, lead = None, 0.0
-    seg_start = clip.hook_start - lead if hook else clip.start
-    hook_len = clip.hook_len + lead
-    # the clip starts when the transition starts, so the two overlap by T seconds
-    main_at = hook_len - T if hook else 0.0
+    intro = T = 0.0
+    bg_start = None
+    if vo:
+        intro = vo["dur"] + VO_DELAY + INTRO_TAIL
+        T = min(args.transition_seconds, 0.5)
+        bg_start = _intro_window(clip, loud_all, intro)
+    main_at = intro - T if vo else 0.0
     dur = main_at + main_len
 
-    if hook:
-        cw = ((_spoken_words(vo["text"], VO_DELAY, VO_DELAY + vo["dur"]) if vo else [])
-              + _words_between(words, clip.hook_start, clip.hook_end - T, lead)
-              + _words_between(words, clip.start, clip.end, main_at))
-    else:
-        cw = _words_between(words, clip.start, clip.end, 0.0)
-    # swearing: beep the audio (per input, on its own timeline) and star the captions
-    from . import safety
-    beep_h = beep_m = []
-    if not args.no_bleep:
-        beep_m = safety.bleep_intervals(_words_between(words, clip.start, clip.end, 0.0))
-        if hook:
-            beep_h = safety.bleep_intervals(
-                _words_between(words, seg_start, clip.hook_end, 0.0))
-        cw = safety.censor_words(cw)
-
-    layout, holds, coverage = args.layout, [], 0.0
+    # layout: split screen when the facecam is on screen in this clip
+    layout, holds, coverage, cam, cam_fx = args.layout, [], 0.0, None, 0.5
     vertical_src = source.height / max(1, source.width) >= 1.7
+    if facecam and layout in ("auto", "split") and not vertical_src:
+        from . import facecam as facecam_mod
+        seen, track = facecam_mod.visible_in(source.video, facecam, clip.start, main_len)
+        if seen:
+            layout, cam = "split", facecam
+            cam_fx = float(np.median([x for _, x in track])) if track else 0.5
+            coverage = round(len(track) / 6, 2)
+        else:
+            log("    facecam hidden in this clip (full-screen scene): whole frame instead")
+            layout = "blur"
+    if layout == "split" and cam is None:
+        layout = "auto"
     if layout in ("auto", "face") and not vertical_src:
         samples = track_faces(source.video, clip.start, main_len, source.width, source.height)
         coverage = sum(1 for _, x in samples if x is not None) / max(1, len(samples))
@@ -358,85 +533,149 @@ def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
             log("    no faces found, using blurred background instead")
             layout = "blur"
 
+    # reaction beats in output time; overreactions cut to the face (split screen only)
+    fx = []
+    if not args.no_effects:
+        for b in clip.beats:
+            if clip.start + 0.3 <= b["t"] < clip.end - 0.5:
+                fx.append({**b, "at": b["t"] - clip.start + main_at,
+                           "until": min(b["end"], clip.end - 0.2) - clip.start + main_at})
+    face_in = []                                   # main input time
+    if layout == "split":
+        for b in fx:
+            if b["kind"] == "overreact" or b.get("face"):
+                a = b["t"] - clip.start
+                e = max(a + 1.5, min(b["end"], clip.end) - clip.start)
+                if face_in and a <= face_in[-1][1] + 1.5:
+                    face_in[-1] = (face_in[-1][0], e)
+                else:
+                    face_in.append((a, e))
+    face_out = [(a + main_at, b + main_at) for a, b in face_in]
+
+    cw = ((_spoken_words(vo["text"], VO_DELAY, VO_DELAY + vo["dur"]) if vo else [])
+          + _words_between(words, clip.start, clip.end, main_at))
+    beep_h = beep_m = []
+    if not args.no_bleep:
+        beep_m = safety.bleep_intervals(_words_between(words, clip.start, clip.end, 0.0))
+        if vo:
+            beep_h = safety.bleep_intervals(
+                _words_between(words, bg_start, bg_start + intro, 0.0))
+        cw = safety.censor_words(cw)
+
     ass_path = out.with_suffix(".ass")
-    ass_path.write_text(build_ass(cw, dur, clip, credit, args, hook_len if hook else None),
-                        encoding="utf-8")
+    ass_path.write_text(build_ass(cw, dur, clip, credit, args, intro if vo else 0.0, layout,
+                                  face_out, fx), encoding="utf-8")
     write_srt(cw, out.with_suffix(".srt"))
+
+    def compose(inp: str, label: str, hl, face_win=()):
+        if layout == "split":
+            return split_filter(source.width, source.height, cam, cam_fx, inp, label, face_win,
+                                args.highlight.lstrip("#"))
+        return reframe_filter(layout, source.width, source.height, hl, inp, label)
 
     inputs: list[str] = []
     chain: list[str] = []
-    if hook:
-        inputs += ["-ss", f"{seg_start:.3f}", "-t", f"{hook_len:.3f}", "-i", str(source.video)]
+    if vo:
+        inputs += ["-ss", f"{bg_start:.3f}", "-t", f"{intro:.3f}", "-i", str(source.video)]
         inputs += ["-ss", f"{clip.start:.3f}", "-t", f"{main_len:.3f}", "-i", str(source.video)]
-        hholds = shift_holds(holds, seg_start - clip.start, hook_len)
-        chain.append(reframe_filter(layout, source.width, source.height, hholds, "0:v", "rh"))
-        chain.append(reframe_filter(layout, source.width, source.height, holds, "1:v", "rm"))
+        inputs += ["-i", str(vo["wav"])]
+        chain.append(compose("0:v", "rh", shift_holds(holds, bg_start - clip.start, intro)))
+        chain.append(compose("1:v", "rm", holds, face_in))
         norm = f"fps={FPS},format=yuv420p,settb=AVTB"
         chain.append(f"[rh]{norm}[vh];[rm]{norm}[vm]")
         chain.append(f"[vh][vm]xfade=transition={args.transition}:duration={T:.3f}"
                      f":offset={main_at:.3f}[rf]")
-        if vo:
-            inputs += ["-i", str(vo["wav"])]
-            up = max(0.0, lead - 0.35)          # original audio comes back up over 0.35 s
-            v = args.vo_volume
-            chain.append(_bleep("0:a", "a0", beep_h, hook_len, "bh"))
-            chain.append(f"[a0]aresample=48000,volume='{v}+(1-{v})*clip((t-{up:.3f})/0.35\\,0\\,1)'"
-                         f":eval=frame[ahd];"
-                         f"[2:a]aresample=48000,aformat=channel_layouts=stereo,"
-                         f"highpass=f=90,equalizer=f=3200:t=q:w=1.2:g=4,"
-                         f"acompressor=threshold=0.1:ratio=3:attack=5:release=80:makeup=2,"
-                         f"adelay={int(VO_DELAY * 1000)}:all=1,volume=1.1[vo];"
-                         f"[ahd][vo]amix=inputs=2:duration=first:normalize=0[ah]")
-        else:
-            chain.append(_bleep("0:a", "a0", beep_h, hook_len, "bh"))
-            chain.append("[a0]aresample=48000[ah]")
+        chain.append(_bleep("0:a", "a0", beep_h, intro, "bh"))
+        chain.append(f"[a0]aresample=48000,volume={args.vo_volume}[ahd];"
+                     f"[2:a]aresample=48000,aformat=channel_layouts=stereo,"
+                     f"highpass=f=90,equalizer=f=3200:t=q:w=1.2:g=4,"
+                     f"acompressor=threshold=0.1:ratio=3:attack=5:release=80:makeup=2,"
+                     f"adelay={int(VO_DELAY * 1000)}:all=1,volume=1.1[vo];"
+                     f"[ahd][vo]amix=inputs=2:duration=first:normalize=0[ah]")
         chain.append(_bleep("1:a", "a1", beep_m, main_len, "bm"))
         chain.append(f"[a1]aresample=48000[am];"
                      f"[ah][am]acrossfade=d={T:.3f}:c1=tri:c2=tri[ax]")
-        audio_in = "ax"
+        nxt = 3
     else:
         inputs += ["-ss", f"{clip.start:.3f}", "-t", f"{main_len:.3f}", "-i", str(source.video)]
-        chain.append(reframe_filter(layout, source.width, source.height, holds))
-        chain.append(_bleep("0:a", "a0", beep_m, main_len, "bm"))
-        audio_in = "a0"
-    cur = "rf"
+        chain.append(compose("0:v", "rf", holds, face_in))
+        chain.append(_bleep("0:a", "ax", beep_m, main_len, "bm"))
+        nxt = 1
+
+    zoom, sx, sy, grades, flashes, sounds = effects_plan(fx, layout, dur)
+    if vo:
+        zoom.append(_bump(0.0, intro, 0.0, T, 0.06))          # slow push under the narration
+        sounds.append((max(0.0, main_at - 0.2), "whoosh"))
+    # sound effects (synthesized), mixed under the voice
+    audio_in = "ax"
+    if sounds:
+        from . import sfx as sfx_mod
+        folder = Path(args.cache_dir or Path(args.outdir) / ".cache") / "sfx"
+        mix = []
+        for k, (t, kind) in enumerate(sounds):
+            inputs += ["-i", str(sfx_mod.path(kind, folder))]
+            chain.append(f"[{nxt + k}:a]aresample=48000,aformat=channel_layouts=stereo,"
+                         f"volume={SFX_VOL[kind]},adelay={int(t * 1000)}:all=1[sx{k}]")
+            mix.append(f"[sx{k}]")
+        chain.append(f"[ax]{''.join(mix)}amix=inputs={len(mix) + 1}:duration=first:"
+                     f"normalize=0[axm]")
+        audio_in = "axm"
+
     vf = [f"fps={FPS}"]
     loud = None
     if loud_all is not None:
-        parts = [loud_all[int(clip.start):int(np.ceil(clip.end))]]
-        if hook:
-            parts.insert(0, loud_all[int(clip.hook_start):int(np.ceil(clip.hook_end))])
-        loud = np.concatenate(parts) if parts else None
-    punches = [] if args.no_zoom else punch_times(cw, clip, loud, dur, hype)
-    if punches:
-        terms = "+".join(f"between(it\\,{t - 0.05:.2f}\\,{t + 1.3:.2f})" for t in punches)
-        vf.append(f"zoompan=z='1+{args.zoom_amount}*({terms})':"
-                  f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS}")
+        loud = loud_all[int(clip.start):int(np.ceil(clip.end))]
+        if vo:
+            loud = np.concatenate([np.full(int(np.ceil(main_at)), float(np.median(loud))
+                                           if len(loud) else -40.0), loud])
+    punches = [] if args.no_zoom else [
+        t for t in punch_times(cw, clip, loud, dur, hype)
+        if t > main_at + 1.0 and all(abs(t - b["at"]) > 2.5 for b in fx)]
+    if args.no_zoom:
+        zoom = []
+    zoom += [_bump(t - 0.05, 0.25, 0.9, 0.35, args.zoom_amount) for t in punches]
+    if zoom or sx:
+        z = "+".join(zoom) if zoom else "0"
+        xs = "+".join(sx) if sx else "0"
+        ys = "+".join(sy) if sy else "0"
+        vf.append(f"zoompan=z='1+{z}':"
+                  f"x='clip(iw/2-(iw/zoom/2)+{xs}\\,0\\,iw-iw/zoom)':"
+                  f"y='clip(ih/2-(ih/zoom/2)+{ys}\\,0\\,ih-ih/zoom)':"
+                  f"d=1:s={W}x{H}:fps={FPS}")
+    vf += _grade_filters(grades)
+    for t in flashes:
+        vf.append(f"drawbox=x=0:y=0:w=iw:h=ih:color=white@0.6:t=fill:"
+                  f"enable='between(t\\,{t:.3f}\\,{t + 0.067:.3f})'")
     vf.append(f"ass={ff_path(ass_path)}:fontsdir={ff_path(FONTS_DIR)}")
     if not args.no_progress:
         vf.append(f"drawbox=x=0:y=ih-12:w='iw*t/{dur:.3f}':h=12:color={args.highlight}@0.9:t=fill")
     vf.append(f"fade=t=in:st=0:d=0.25,fade=t=out:st={max(0, dur - 0.35):.3f}:d=0.35")
-    chain.append(f"[{cur}]" + ",".join(vf) + "[v]")
+    chain.append("[rf]" + ",".join(vf) + "[v]")
     af = (f"loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.15,"
           f"afade=t=out:st={max(0, dur - 0.35):.3f}:d=0.35,aresample=48000")
     chain.append(f"[{audio_in}]{af}[a]")
 
+    graph = out.with_suffix(".graph.txt")
+    graph.write_text(";\n".join(chain), encoding="utf-8")
     cmd = (["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"] + inputs +
-           ["-filter_complex", ";".join(chain), "-map", "[v]", "-map", "[a]",
+           ["-/filter_complex", str(graph), "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", args.preset, "-crf", str(args.crf),
             "-pix_fmt", "yuv420p", "-r", str(FPS),
             "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out)])
     run(cmd, verbose=args.verbose)
+    graph.unlink(missing_ok=True)
     if not args.keep_ass:
         ass_path.unlink(missing_ok=True)
     if vo:
         vo["wav"].unlink(missing_ok=True)
     return {"layout": layout, "face_coverage": round(coverage, 2), "punch_ins": punches,
             "duration_out": round(dur, 2),
-            "hook_first": ({"start": round(clip.hook_start, 2), "end": round(clip.hook_end, 2),
-                            "length": round(hook_len, 2), "lead": round(lead, 2),
-                            "transition": args.transition}
-                           if hook else None),
+            "hook_first": ({"start": round(bg_start, 2), "end": round(bg_start + intro, 2),
+                            "length": round(intro, 2), "lead": 0.0, "under_narration": True,
+                            "transition": args.transition} if vo else None),
+            "beats": [{k: b.get(k) for k in ("t", "end", "kind", "text", "face")} for b in fx],
+            "face_cuts": [[round(a, 2), round(b, 2)] for a, b in face_out],
+            "sfx": [k for _, k in sounds],
             "bleeps": len(beep_h) + len(beep_m),
             "voiceover": ({"text": vo["text"], "voice": args.vo_voice,
                            "length": round(vo["dur"], 2)} if vo else None)}

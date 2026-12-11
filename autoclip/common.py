@@ -80,7 +80,11 @@ class Clip:
     voiceover: str = ""                  # narrator line spoken before the hook (Kokoro)
     mood: str = ""                       # funny / sad / awkward / confused / shocked
     mood_strength: float = 0.0
+    replay: float = 0.0          # 0-1, YouTube 'Most replayed' strength inside the clip
     music: dict = field(default_factory=dict)
+    # reaction beats inside the clip: [{"t", "end", "kind", "text"}] (video time)
+    beats: list = field(default_factory=list)
+    named_beats: list = field(default_factory=list)   # Claude's, before checking the audio
 
     @property
     def has_hook_first(self) -> bool:

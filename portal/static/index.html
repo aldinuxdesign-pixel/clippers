@@ -123,7 +123,7 @@ const fmt = s => { s=Math.max(0,Math.round(s)); const h=Math.floor(s/3600), m=Ma
 const ago = t => { const d=(Date.now()/1000-t); if(d<60) return "baru saja"; if(d<3600) return Math.floor(d/60)+" menit lalu";
   if(d<86400) return Math.floor(d/3600)+" jam lalu"; return new Date(t*1000).toLocaleDateString("id-ID"); };
 const STATUS = {queued:"antri", running:"proses", done:"selesai", failed:"gagal", cancelled:"batal"};
-const LAYOUTS = [["auto","Otomatis"],["face","Ikuti wajah"],["blur","Latar blur"],["center","Tengah"]];
+const LAYOUTS = [["auto","Otomatis"],["split","Split facecam"],["face","Ikuti wajah"],["blur","Latar blur"],["center","Tengah"]];
 const STYLES = [["bold","Tebal"],["clean","Bersih"],["minimal","Minimal"]];
 const STEPS = ["Unduh","Transkrip","Pilih momen","Cek hak cipta","Render"];
 let timer = null, status = {};
@@ -187,7 +187,8 @@ function homeView(){
         <label class="tg"><input type="checkbox" id="e_hook" checked>Judul hook</label>
         <label class="tg"><input type="checkbox" id="e_zoom" checked>Zoom punch-in</label>
         <label class="tg"><input type="checkbox" id="e_progress" checked>Progress bar</label>
-        <label class="tg"><input type="checkbox" id="e_hookfirst" checked>Hook di awal</label>
+        <label class="tg"><input type="checkbox" id="e_hookfirst" checked>Narasi + hook di awal</label>
+        <label class="tg"><input type="checkbox" id="e_effects" checked>Efek reaksi (*shocked*, zoom, full-face)</label>
         <label class="tg"><input type="checkbox" id="e_vo" checked>Narasi komentar (Kokoro)</label>
         <label class="tg"><input type="checkbox" id="e_bleep" checked>Sensor kata kasar (beep)</label>
         <label class="tg"><input type="checkbox" id="e_safety" checked>Buang nudity &amp; narkoba</label>
@@ -209,10 +210,11 @@ function homeView(){
           <label class="tg"><input type="checkbox" value="awkward" checked>Canggung</label>
           <label class="tg"><input type="checkbox" value="confused" checked>Bingung</label>
           <label class="tg"><input type="checkbox" value="shocked" checked>Kaget</label>
+          <label class="tg"><input type="checkbox" value="wholesome" checked>Wholesome</label>
         </div>
         <label class="f">Suara narasi hook (Kokoro, gratis &amp; lokal; hanya video berbahasa Inggris)</label>
         <select id="vo_voice"><option value="am_fenrir">Fenrir (pria, US, paling ekspresif)</option><option value="am_puck">Puck (pria, US, cepat)</option><option value="am_michael">Michael (pria, US, tenang)</option><option value="af_heart">Heart (wanita, US)</option><option value="af_bella">Bella (wanita, US)</option><option value="bm_george">George (pria, UK)</option><option value="bf_emma">Emma (wanita, UK)</option></select>
-        <label class="f">Transisi dari hook ke klip asli</label>
+        <label class="f">Transisi dari narasi ke klip</label>
         <select id="transition"><option value="fade" selected>Fade halus</option><option value="fadeblack">Fade lewat hitam</option><option value="fadewhite">Kilatan putih</option><option value="zoomin">Zoom masuk</option><option value="smoothleft">Geser ke kiri</option><option value="circleopen">Lingkaran membuka</option></select>
         <label class="f">Login YouTube dari browser (jika diminta "bukan bot")</label>
         <select id="cookies"><option value="">Tidak</option><option>chrome</option><option>firefox</option><option>edge</option><option>safari</option><option>brave</option></select>
@@ -264,7 +266,7 @@ async function submit(){
     lang:$("#lang").value, min_clips:+$("#min_clips").value, max_clips:+$("#max_clips").value,
     min_len:+$("#min_len").value, max_len:+$("#max_len").value, layout:form.layout, style:form.style,
     highlight:$("#highlight").value, no_hook:!$("#e_hook").checked, no_zoom:!$("#e_zoom").checked,
-    no_progress:!$("#e_progress").checked, no_hook_first:!$("#e_hookfirst").checked, no_uppercase:!$("#e_upper").checked,
+    no_progress:!$("#e_progress").checked, no_hook_first:!$("#e_hookfirst").checked, no_effects:!$("#e_effects").checked, no_uppercase:!$("#e_upper").checked,
     creator:$("#creator").value.trim(), handle:$("#handle").value.trim(), stream_url:$("#stream_url").value.trim(),
     transition:$("#transition").value, no_voiceover:!$("#e_vo").checked, vo_voice:$("#vo_voice").value,
     no_bleep:!$("#e_bleep").checked, no_safety:!$("#e_safety").checked,
@@ -343,7 +345,7 @@ const RULE_NAMES = {credit:"Kredit kreator: nama, @handle, link stream asli", tr
   music:"Tanpa musik / footage pihak ketiga", takedown:"Siap takedown kalau diminta",
   safety:"Aman: tanpa nudity & narkoba, kata kasar di-beep"};
 const CHK_ICON = {ok:"✅", warn:"⚠️", todo:"📝"};
-const MOOD_ID = {funny:"Lucu", sad:"Sedih", awkward:"Canggung", confused:"Bingung", shocked:"Kaget"};
+const MOOD_ID = {funny:"Lucu", sad:"Sedih", awkward:"Canggung", confused:"Bingung", shocked:"Kaget", wholesome:"Wholesome"};
 
 /* same logic as autoclip/report.py compose() */
 function composePosts(p, commentary){
@@ -375,14 +377,18 @@ function renderDone(j){
         <video src="${esc(c.url)}#t=0.5" controls preload="metadata" playsinline></video>
         <div class="b">
           <div class="toolbar"><span class="score">${c.score}</span><span class="mut">#${i+1} · ${fmt(c.start)}–${fmt(c.end)} · ${Math.round(c.duration_out||c.duration)} dtk</span></div>
-          <div class="toolbar">${hk?`<span class="badge hk" title="Momen ${fmt(hk.start)}–${fmt(hk.end)} diputar dulu">HOOK ${Math.round(hk.length)} dtk DI AWAL</span>`:""}
+          <div class="toolbar">${hk?`<span class="badge hk" title="Momen ${fmt(hk.start)}–${fmt(hk.end)} jadi latar narasi (tanpa diulang)">NARASI + HOOK ${Math.round(hk.length)} dtk</span>`:""}
+            ${c.layout==="split"?`<span class="badge hk" title="Facecam di atas, gameplay di bawah">SPLIT FACECAM</span>`:""}
+            ${(c.face_cuts||[]).length?`<span class="badge hk" title="Pindah ke wajah penuh saat overreact">FULL-FACE ×${c.face_cuts.length}</span>`:""}
             ${c.mood?`<span class="badge hk">${esc(MOOD_ID[c.mood]||c.mood).toUpperCase()}</span>`:""}
+            ${(c.replay||0)>=0.3?`<span class="badge hk" title="Kekuatan puncak 'Most replayed' YouTube di klip ini">REPLAY ${Math.round(c.replay*100)}%</span>`:""}
             ${m.checked?(m.seconds?`<span class="badge bad">MUSIK ${m.seconds} dtk</span>`:`<span class="badge ok">TANPA MUSIK</span>`):`<span class="badge">MUSIK BELUM DICEK</span>`}
             ${c.bleeps?`<span class="badge">${c.bleeps} BEEP</span>`:""}
             ${st.taken_down?`<span class="badge bad">DITURUNKAN</span>`:(st.posted&&st.posted.length?`<span class="badge ok">DIPOSTING ${st.posted.length}×</span>`:"")}</div>
           <h3>${esc(c.title)}</h3>
           <p class="mut">${esc(reasonID(c.reason))}</p>
-          ${hk?`<p class="small">Narasi sebelum hook (Kokoro)${c.voiceover?` · ${c.voiceover.length.toFixed(1)} dtk`:""}</p>
+          ${(c.beats||[]).length?`<p class="small">Efek: ${c.beats.map(b=>`${fmt(b.t)} ${esc(b.text)}`).join(" · ")}</p>`:""}
+          ${hk?`<p class="small">Narasi pembuka (Kokoro, di atas cuplikan hook)${c.voiceover?` · ${c.voiceover.length.toFixed(1)} dtk`:""}</p>
           <textarea class="in" data-f="vo" maxlength="200" placeholder="Kosongkan = tanpa narasi">${esc(c.voiceover_script ?? (c.voiceover||{}).text ?? "")}</textarea>
           <div class="toolbar"><select data-f="voice" style="flex:1"><option value="am_fenrir">Fenrir (pria, US, paling ekspresif)</option><option value="am_puck">Puck (pria, US, cepat)</option><option value="am_michael">Michael (pria, US, tenang)</option><option value="af_heart">Heart (wanita, US)</option><option value="af_bella">Bella (wanita, US)</option><option value="bm_george">George (pria, UK)</option><option value="bf_emma">Emma (wanita, UK)</option></select>
             <button class="btn ghost" data-rr="${i}">Render ulang</button></div>`:""}

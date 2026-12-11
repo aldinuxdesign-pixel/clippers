@@ -54,6 +54,53 @@ def heat_per_second(heatmap: list, duration: float) -> np.ndarray:
     return h
 
 
+def replay_lift(heatmap: list, duration: float, bad=None,
+                intro: float = 60.0) -> tuple[np.ndarray, list[dict]]:
+    """YouTube "Most replayed" as a per-second strength 0-1, plus its peaks.
+
+    The raw heatmap is a poor score on its own: the opening is always high (everyone
+    starts there), and one huge peak (often exactly the part we may not use: nudity,
+    music) flattens every other peak. So: the opening counts as 0, the strength is
+    measured from the video's typical level (median) up to the highest *usable* peak,
+    and seconds we may not use are 0."""
+    n = int(np.ceil(duration)) or 1
+    lift = np.zeros(n, dtype=np.float32)
+    segs = [(float(s.get("start_time", 0)), float(s.get("end_time", 0)), float(s.get("value", 0)))
+            for s in heatmap or [] if s.get("end_time", 0) > s.get("start_time", 0)]
+    if len(segs) < 5:
+        return lift, []
+    badm = np.zeros(n, bool) if bad is None else np.asarray(bad[:n], bool)
+    vals = np.array([v for _, _, v in segs])
+    base = float(np.median(vals))
+    info = []
+    for a, b, v in segs:
+        ia, ib = int(a), max(int(a) + 1, int(np.ceil(b)))
+        frac_bad = float(badm[ia:ib].mean()) if ib <= n and ib > ia else 0.0
+        info.append({"start": a, "end": b, "value": v, "intro": a < intro,
+                     "usable": a >= intro and frac_bad < 0.5})
+    usable = [x["value"] for x in info if x["usable"]]
+    top = max(usable) if usable else 0.0
+    if top < base * 1.15 + 0.02:                       # flat: nothing stands out
+        return lift, []
+    seg_lift = np.array([0.0 if x["intro"] else
+                         float(np.clip((x["value"] - base) / (top - base), 0, 1))
+                         for x in info])
+    centers = np.array([(x["start"] + x["end"]) / 2 for x in info])
+    lift = np.interp(np.arange(n) + 0.5, centers, seg_lift).astype(np.float32)
+    lift[badm] = 0.0
+    vmax = float(vals.max())
+    peaks = []
+    for k, x in enumerate(info):
+        v = x["value"]
+        left = info[k - 1]["value"] if k else -1
+        right = info[k + 1]["value"] if k + 1 < len(info) else -1
+        if v >= left and v >= right and not x["intro"] and v > base * 1.15:
+            peaks.append({**x, "lift": float(seg_lift[k]),
+                          "pct": int(round(100 * v / vmax)) if vmax else 0})
+    peaks.sort(key=lambda p: -p["value"])
+    return lift, peaks[:12]
+
+
 def _z(x: np.ndarray) -> np.ndarray:
     s = x.std()
     return (x - x.mean()) / s if s > 1e-9 else np.zeros_like(x)
@@ -131,7 +178,7 @@ def heuristic_pick(sents, duration, loud, heat, args, music=None, unsafe=None,
         nwords = sum(len(s.words) for s in sents[i:j + 1])
         first = sents[i].text.lower()
         feats.append([
-            heat[a:b].mean() if heat.any() else 0.0,               # most replayed
+            heat[a:b].max() if heat.any() else 0.0,                # replay peak inside
             loud[a:b].mean(),                                       # energy
             loud[a:b].std(),                                        # dynamics
             nwords / max(1.0, sents[j].end - sents[i].start),      # pace
@@ -140,7 +187,7 @@ def heuristic_pick(sents, duration, loud, heat, args, music=None, unsafe=None,
             moods[(i, j)]["strength"] if moods else 0.0,           # clear emotion
         ])
     F = np.array(feats, dtype=np.float32)
-    weights = np.array([2.5, 0.8, 0.6, 0.5, 1.0, 0.6, 3.0], dtype=np.float32)
+    weights = np.array([3.0, 0.8, 0.6, 0.5, 1.0, 0.6, 3.0], dtype=np.float32)
     if not moods:
         weights[6] = 0
     if not heat.any():
@@ -265,11 +312,23 @@ SCHEMA = {
                     "commentary": {"type": "string"},
                     "voiceover": {"type": "string"},
                     "mood": {"type": "string",
-                             "enum": ["funny", "sad", "awkward", "confused", "shocked"]},
+                             "enum": ["funny", "sad", "awkward", "confused", "shocked",
+                                      "wholesome"]},
+                    "beats": {"type": "array", "items": {
+                        "type": "object",
+                        "properties": {
+                            "line": {"type": "integer"},
+                            "kind": {"type": "string",
+                                     "enum": ["shocked", "overreact", "hype", "laugh",
+                                              "sad", "awkward", "confused", "wholesome"]},
+                            "text": {"type": "string"},
+                        },
+                        "required": ["line", "kind", "text"],
+                        "additionalProperties": False}},
                 },
                 "required": ["start_line", "end_line", "title", "hook", "reason", "score",
                              "description", "hashtags", "emphasis_words", "hook_start_line",
-                             "hook_end_line", "commentary", "voiceover", "mood"],
+                             "hook_end_line", "commentary", "voiceover", "mood", "beats"],
                 "additionalProperties": False,
             },
         }
@@ -299,17 +358,30 @@ unless told otherwise. Titles are catchy but honest (no clickbait that misleads)
 - emphasis_words: up to 6 single words from the clip worth highlighting in the captions.
 - score: 0-100 estimate of how well the clip would perform.
 - hook_start_line / hook_end_line: the clip's single most gripping 3-10 seconds (whole \
-lines inside the clip, NOT its first line). This teaser is played first, then the clip \
-starts from the beginning, so it must make a viewer want to see how it got there.
+lines inside the clip, NOT its first line), usually the streamer's biggest reaction. Its \
+footage plays muted under the narration at the very start, then the clip plays from its \
+first line, so it must make a viewer want to see how it got there.
 - commentary: 1-2 sentences of the clipper's own take on the moment (a reaction, context \
 or opinion a fan would add), in the same language as the title. Not a summary of the clip.
-- voiceover: one short line (6-14 words, about 3 seconds) a narrator says right before the \
-hook plays: the clipper's own reaction or a tease that makes people stay, without giving the \
-payoff away. Plain spoken words in English, no emoji, hashtags or quotes. Refer to the \
-creator by name.
+- voiceover: one short line (6-14 words, about 3 seconds) a narrator says at the very \
+start, over the muted hook footage: the clipper's own reaction or a tease that makes people \
+stay, without giving the payoff away. Plain spoken words in English, no emoji, hashtags or \
+quotes. Refer to the creator by name.
+- beats: 1-4 moments inside the clip where the edit reacts, each a transcript line where \
+the streamer visibly reacts, with kind and a meme caption. Kinds: overreact (the streamer \
+screams, jumps or loses it for a second or more; the edit cuts to their face full screen), \
+shocked (a sudden surprise, gasp or reveal), hype (a win, clutch play or celebration, \
+"LET'S GO"), laugh (the punchline lands), confused, \
+awkward (cringe or silence), sad, wholesome. text: a short meme caption in English, 1-3 \
+lowercase words (uppercase for overreact and hype), like *shocked*, *visible confusion*, \
+*dies inside*, *pure joy*, *LET'S GOOO*; vary them \
+and fit the moment. Lines marked [SCREAM], [GASP], [LAUGH], [CRY] or [PAUSE] are where \
+those sounds were heard; the strongest beats are usually there. Beats at least 4 seconds \
+apart, not on the clip's first line.
 - Only pick moments with a clear emotion a viewer feels right away: funny (a joke, a \
 fail, laughing fits), sad (a genuine emotional moment), awkward (cringe, silence, a joke \
-that lands badly), confused (nobody knows what is going on) or shocked (a scare, a reveal). \
+that lands badly), confused (nobody knows what is going on), shocked (a scare, a reveal) or \
+wholesome (kindness, gratitude, pride, a genuinely sweet moment). \
 Set mood to the one that fits best. Skip informational or filler moments even if they are \
 loud. If fewer moments qualify, return fewer clips.
 - Never pick a moment with nudity or sexual content, or with drugs (use, talk about getting \
@@ -318,6 +390,10 @@ high, buying or showing drugs); the "Unsafe" signal lists seconds a detector fla
 description, commentary or voiceover.
 - Never pick a moment that contains music (songs, radio, background music) or other \
 third-party content such as TV, films or other creators' videos; skip it even if it is good.
+- YouTube "Most replayed" peaks are the strongest evidence you get: real viewers rewound \
+to watch those seconds again. When peaks are given, build clips around the hottest usable \
+peaks first (the peak holds the payoff, and ideally the hook_start_line/hook_end_line \
+teaser), then add other strong moments. A clip without a peak needs a clearly great moment.
 - Rank clips from best to worst."""
 
 
@@ -394,12 +470,14 @@ def _ask_claude_code(user: str, args, exe: str) -> dict:
         raise SystemExit(f"error: Claude Code failed (exit {r.returncode}): {tail}")
     if d.get("is_error") or d.get("subtype") != "success":
         msg = str(d.get("result") or d.get("subtype") or "unknown error")
+        # login problems first: "this login reached its time limit" is not a plan limit
+        if re.search(r"log ?in|authenticat|credential|expired|sign in", msg, re.I):
+            raise SystemExit("error: the Claude login of the `claude` command has expired. "
+                             "Run `claude auth login` in a terminal, sign in with your Claude "
+                             f"account, then start the job again. ({msg[:160]})")
         if re.search(r"limit|quota|rate", msg, re.I):
             raise SystemExit(f"error: Claude plan limit reached ({msg[:200]}). Wait for the "
                              "limit to reset, or use the built-in scorer (--no-ai).")
-        if re.search(r"log ?in|auth|credential", msg, re.I):
-            raise SystemExit("error: Claude Code is not logged in. Run `claude` once in a "
-                             "terminal and log in with your Claude account.")
         raise SystemExit(f"error: Claude Code: {msg[:300]}")
     u = d.get("usage") or {}
     tin = (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0) \
@@ -422,16 +500,48 @@ def _ask_claude(user: str, args) -> dict:
 
 
 def ai_pick(sents: list[Sentence], duration: float, loud, heat, meta: dict, args,
-            music=None, unsafe=None, msig=None) -> list[Clip]:
+            music=None, unsafe=None, msig=None, peaks=None) -> list[Clip]:
     bad_music, bad_unsafe = _bad_lines(sents, music, unsafe, args)
+    def hot(s):
+        if not heat.any():
+            return ""
+        a, b = int(s.start), max(int(s.start) + 1, int(np.ceil(s.end)))
+        v = float(heat[a:b].max())
+        return f" [HOT {int(round(100 * v))}]" if v >= 0.3 else ""
+
+    def heard(i, s):
+        """Sounds Claude cannot hear, as tags: laughter, screams, gasps, crying, pauses."""
+        if msig is None:
+            return ""
+        a, b = int(s.start), max(int(s.start) + 1, int(np.ceil(s.end)) + 1)
+        tags = []
+        for key, tag in (("scream", "SCREAM"), ("gasp", "GASP"), ("laugh", "LAUGH"),
+                         ("cry", "CRY")):
+            arr = msig.get(key)
+            if arr is not None and len(arr) > a and float(arr[a:b].max()) >= 0.35:
+                tags.append(tag)
+        gap = s.start - (sents[i - 1].end if i else 0.0)
+        if i and gap >= 2.0:
+            tags.append(f"PAUSE {gap:.0f}s")
+        return "".join(f" [{t}]" for t in tags)
+
     lines = [f"[{i}] {fmt_time(s.start)}-{fmt_time(s.end)}"
              + (" [MUSIC]" if i in bad_music else "") + (" [UNSAFE]" if i in bad_unsafe else "")
-             + f" {s.text}" for i, s in enumerate(sents)]
+             + hot(s) + heard(i, s) + f" {s.text}" for i, s in enumerate(sents)]
     signals = []
-    if heat.any():
-        top = np.argsort(-heat)[:20]
-        signals.append("Most-replayed seconds (YouTube heatmap, strongest first): "
-                       + ", ".join(fmt_time(t) for t in sorted(top, key=lambda t: -heat[t])))
+    if peaks:
+        rows = []
+        for p in peaks:
+            span = f"{fmt_time(p['start'])}-{fmt_time(p['end'])}"
+            if p["usable"]:
+                rows.append(f"- {span}: strength {int(round(100 * p['lift']))}")
+            else:
+                rows.append(f"- {span}: UNUSABLE (music, nudity or drugs), skip it")
+        signals.append(
+            "YouTube 'Most replayed' peaks, strongest first (strength 100 = the most replayed "
+            "part you may use; the first minute is left out because everyone starts there). "
+            "Transcript lines inside a peak are marked [HOT nn] with the same strength:\n"
+            + "\n".join(rows))
     lz = _z(loud)
     peaks = [int(t) for t in np.argsort(-lz)[:25] if lz[t] > 1.5]
     if peaks:
@@ -479,6 +589,10 @@ Transcript (one line per sentence, [index] start-end text):
                     commentary=c["commentary"].strip(),
                     voiceover=c.get("voiceover", "").strip(),
                     mood=c.get("mood", ""))
+        clip.named_beats = [
+            {"t0": sents[b["line"]].start, "t1": sents[b["line"]].end, "kind": b["kind"],
+             "text": b.get("text", "")}
+            for b in c.get("beats") or [] if i <= b.get("line", -1) <= j]
         hi, hj = c["hook_start_line"], c["hook_end_line"]
         if i < hi <= hj <= j:
             hs, he = sents[hi].start, sents[hj].end
@@ -550,9 +664,19 @@ def pick_clips(source, sents: list[Sentence], args, music=None, unsafe=None,
                msig=None) -> list[Clip]:
     log("Measuring loudness...")
     loud = loudness_per_second(source.video, source.duration)
-    heat = heat_per_second(source.heatmap, source.duration)
-    if heat.any():
-        log("Using YouTube 'Most replayed' data as a signal.")
+    n = len(loud)
+    bad = np.zeros(n, bool)
+    if music is not None:
+        bad[:len(music)] |= np.asarray(music[:n]) >= args.music_threshold
+    if unsafe is not None:
+        bad[:len(unsafe)] |= np.asarray(unsafe[:n]) > 0
+    heat, peaks = replay_lift(source.heatmap, source.duration, bad)
+    if peaks:
+        log("YouTube 'Most replayed' peaks: " + ", ".join(
+            f"{fmt_time(p['start'])} ({int(round(100 * p['lift']))})" if p["usable"]
+            else f"{fmt_time(p['start'])} (unusable: music/unsafe)" for p in peaks[:8]))
+    elif source.heatmap:
+        log("YouTube 'Most replayed' data is flat here; not used.")
 
     use_ai = not args.no_ai
     via_cc = args.ai_backend != "api"     # never falls back to the (billed) API by itself
@@ -583,7 +707,7 @@ def pick_clips(source, sents: list[Sentence], args, music=None, unsafe=None,
     if use_ai:
         clips = ai_pick(sents, source.duration, loud, heat,
                         {"title": source.title, "channel": source.channel}, args, music,
-                        unsafe, msig)
+                        unsafe, msig, peaks)
         if music is not None or unsafe is not None:   # house rules: no music, nudity, drugs
             kept = []
             for c in clips:
@@ -598,6 +722,17 @@ def pick_clips(source, sents: list[Sentence], args, music=None, unsafe=None,
                         continue
                 kept.append(c)
             clips = kept
+        if heat.any():
+            # real viewers' replays count alongside Claude's own score
+            for c in clips:
+                c.replay = float(heat[int(c.start):max(int(c.start) + 1,
+                                                       int(np.ceil(c.end)))].max())
+                c.score = int(round(0.7 * c.score + 30 * c.replay))
+            clips.sort(key=lambda c: -c.score)
+            for pk in peaks:
+                if pk["usable"] and pk["lift"] >= 0.6 and not any(
+                        c.start < pk["end"] and c.end > pk["start"] for c in clips):
+                    log(f"  note: replay peak {fmt_time(pk['start'])} has no clip")
         clips = clips[: args.max_clips]
         if msig is not None:                    # mood strength for the badge
             from . import mood as mood_mod
@@ -608,6 +743,9 @@ def pick_clips(source, sents: list[Sentence], args, music=None, unsafe=None,
     else:
         log("Scoring moments with the built-in scorer...")
         clips = heuristic_pick(sents, source.duration, loud, heat, args, music, unsafe, msig)
+        for c in clips:
+            if heat.any():
+                c.replay = float(heat[int(c.start):max(int(c.start) + 1, int(np.ceil(c.end)))].max())
 
     for c in clips:
         if args.hook_first and not c.has_hook_first:

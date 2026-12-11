@@ -49,19 +49,25 @@ def main(argv=None) -> None:
     clip = Clip(start=d["start"], end=d["end"], title=d["title"], hook=d.get("hook", ""),
                 emphasis=d.get("emphasis", []), file=str(outdir / d["file"]),
                 hook_start=hk.get("start"), hook_end=hk.get("end"),
+                mood=d.get("mood", ""), beats=d.get("beats") or [],
                 voiceover=(me.voiceover if me.voiceover is not None
                            else d.get("voiceover_script", "")))
     if not clip.voiceover.strip():
         args.no_voiceover = True
     credit = data["rights"].get("credit", "")
     loud = highlights.loudness_per_second(source.video, source.duration)
+    facecam = None
+    if args.layout in ("auto", "split"):
+        from . import facecam as facecam_mod
+        facecam = facecam_mod.detect(source.video, source.duration, work, source.width,
+                                     source.height)
     log(f"Rendering {d['file']} again")
     # render next to it first, so the portal never serves a half-written file
     tmpdir = outdir / ".rerender"
     tmpdir.mkdir(exist_ok=True)
     tmp_mp4 = tmpdir / d["file"]
     ex = render.render_clip(source, clip, words, tmp_mp4, credit, loud,
-                            highlights.HYPE_WORDS, args, data.get("lang") or lang)
+                            highlights.HYPE_WORDS, args, data.get("lang") or lang, facecam)
     for f in (tmp_mp4, tmp_mp4.with_suffix(".srt")):
         if f.exists():
             f.replace(outdir / f.name)

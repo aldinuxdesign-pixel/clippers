@@ -58,8 +58,13 @@ def parse_args(argv=None):
                    help="where Whisper runs; auto = GPU if its CUDA libraries work, else CPU")
 
     g = p.add_argument_group("look")
-    g.add_argument("--layout", choices=["auto", "face", "blur", "center"], default="auto",
-                   help="auto: follow faces if found, else blurred background")
+    g.add_argument("--layout", choices=["auto", "split", "face", "blur", "center"],
+                   default="auto",
+                   help="auto: split screen (facecam on top, game below) when the stream "
+                        "has a facecam, else follow faces, else blurred background")
+    g.add_argument("--no-effects", action="store_true",
+                   help="no reaction effects (meme text, zooms, shake, flash, sound effects, "
+                        "full-face cuts)")
     g.add_argument("--style", choices=["bold", "clean", "minimal"], default="bold")
     g.add_argument("--font", default="Inter Black")
     g.add_argument("--highlight", default="FFD60A", help="active word colour, hex (FFD60A)")
@@ -88,14 +93,15 @@ def parse_args(argv=None):
 
     g = p.add_argument_group("hook first and music")
     g.add_argument("--no-hook-first", dest="hook_first", action="store_false",
-                   help="don't play the clip's best moment first as a teaser")
+                   help="no narration intro (the narrator speaks over muted footage of the "
+                        "clip's best moment, then the clip plays from its start)")
     g.add_argument("--hook-min", type=float, default=3.0, help="shortest teaser, seconds (3)")
     g.add_argument("--hook-max", type=float, default=10.0, help="longest teaser, seconds (10)")
     g.add_argument("--transition", default="fade",
                    choices=["fade", "fadeblack", "fadewhite", "dissolve", "smoothleft",
                             "smoothup", "zoomin", "circleopen", "radial"],
                    help="transition from the teaser into the clip (fade)")
-    g.add_argument("--transition-seconds", type=float, default=0.5)
+    g.add_argument("--transition-seconds", type=float, default=0.35)
     g.add_argument("--no-voiceover", action="store_true",
                    help="no narrator line before the hook")
     g.add_argument("--vo-voice", default="am_fenrir",
@@ -110,10 +116,10 @@ def parse_args(argv=None):
                    help="a clip with this many seconds of music is not used (2)")
 
     g = p.add_argument_group("quality and safety")
-    g.add_argument("--moods", default="funny,sad,awkward,confused,shocked",
+    g.add_argument("--moods", default="funny,sad,awkward,confused,shocked,wholesome",
                    type=lambda v: [m.strip() for m in v.split(",") if m.strip()],
                    help="only clip moments with one of these moods "
-                        "(funny,sad,awkward,confused,shocked)")
+                        "(funny,sad,awkward,confused,shocked,wholesome)")
     g.add_argument("--mood-min", type=float, default=0.4,
                    help="how clear the mood must be, 0-1 (0.4)")
     g.add_argument("--any-mood", action="store_true", help="don't filter by mood")
@@ -223,12 +229,20 @@ def main(argv=None) -> None:
         c.description = safety.censor_text(c.description)
         c.commentary = safety.censor_text(c.commentary)
         c.voiceover = safety.strip_swears(c.voiceover)
+    loud = highlights.loudness_per_second(source.video, source.duration)
+    if not args.no_effects:
+        from . import beats as beats_mod
+        for c in clips:
+            c.beats = beats_mod.plan(c, sents, msig, loud, c.named_beats)
     for i, c in enumerate(clips, 1):
         teaser = (f"  [hook {fmt_time(c.hook_start)}-{fmt_time(c.hook_end)} first]"
                   if c.has_hook_first else "")
         mood = f" <{c.mood} {c.mood_strength:.2f}>" if c.mood else ""
         log(f"     {i:2d}. [{c.score:3d}] {fmt_time(c.start)}-{fmt_time(c.end)} "
             f"({c.duration:.0f}s){mood}  {c.title}{teaser}")
+        if c.beats:
+            log("         beats: " + ", ".join(f"{fmt_time(b['t'])} {b['kind']} {b['text']}"
+                                             for b in c.beats))
 
     log("4/5  Rights check")
     creators = rights.load_creators(Path(args.creators))
@@ -252,7 +266,11 @@ def main(argv=None) -> None:
     log("5/5  Rendering clips")
     outdir = out_root / slugify(source.title, 60)
     outdir.mkdir(parents=True, exist_ok=True)
-    loud = highlights.loudness_per_second(source.video, source.duration)
+    facecam = None
+    if args.layout in ("auto", "split"):
+        from . import facecam as facecam_mod
+        facecam = facecam_mod.detect(source.video, source.duration, work, source.width,
+                                     source.height)
     credit = "" if args.no_credit else rt["credit"]
     extras = []
     for i, c in enumerate(clips, 1):
@@ -261,7 +279,7 @@ def main(argv=None) -> None:
         log(f"     [{i}/{len(clips)}] {out.name}")
         try:
             extras.append(render.render_clip(source, c, words, out, credit, loud,
-                                             highlights.HYPE_WORDS, args, lang))
+                                             highlights.HYPE_WORDS, args, lang, facecam))
         except RuntimeError as e:
             die(f"rendering failed for clip {i}:\n{e}")
 

@@ -77,7 +77,7 @@ def update_job(jid: str, **kw) -> dict:
 NUM = {"min_clips": (1, 30), "max_clips": (1, 30), "min_len": (5, 180),
        "max_len": (10, 300), "ideal_len": (5, 240), "words_per_line": (1, 6),
        "zoom_amount": (0, 0.4)}
-CHOICE = {"layout": {"auto", "face", "blur", "center"}, "style": {"bold", "clean", "minimal"},
+CHOICE = {"layout": {"auto", "split", "face", "blur", "center"}, "style": {"bold", "clean", "minimal"},
           "transcriber": {"auto", "whisper", "captions"},
           "whisper_model": {"auto", "tiny", "base", "small", "medium", "large-v3",
                             "large-v3-turbo"},
@@ -89,7 +89,7 @@ CHOICE["transition"] = {"fade", "fadeblack", "fadewhite", "dissolve", "smoothlef
                         "zoomin", "circleopen", "radial"}
 # the creator credit is always on in the portal (house rule), so no "no_credit" here
 FLAGS = {"no_ai", "no_hook", "no_zoom", "no_progress", "no_captions", "no_uppercase",
-         "no_hook_first", "no_voiceover", "no_bleep", "no_safety"}
+         "no_hook_first", "no_voiceover", "no_bleep", "no_safety", "no_effects"}
 
 
 def build_args(opts: dict) -> list[str]:
@@ -122,7 +122,8 @@ def build_args(opts: dict) -> list[str]:
             args += [f"--{k.replace('_', '-')}", v.upper()]
     moods = opts.get("moods")
     if isinstance(moods, list):
-        ok = [m for m in moods if m in {"funny", "sad", "awkward", "confused", "shocked"}]
+        ok = [m for m in moods if m in {"funny", "sad", "awkward", "confused", "shocked",
+                                        "wholesome"}]
         if not ok:
             raise HTTPException(400, "pick at least one mood")
         if len(ok) < 5:

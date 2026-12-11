@@ -1,4 +1,4 @@
-"""What a moment *feels* like: funny, sad, awkward, confused or shocked.
+"""What a moment *feels* like: funny, sad, awkward, confused, shocked or wholesome.
 
 Used by the built-in picker so that only moments with a clear emotion become
 clips (no paid AI needed). Signals per second:
@@ -14,9 +14,9 @@ import numpy as np
 
 from .common import Sentence, Word
 
-MOODS = ["funny", "sad", "awkward", "confused", "shocked"]
+MOODS = ["funny", "sad", "awkward", "confused", "shocked", "wholesome"]
 LABEL_ID = {"funny": "Lucu", "sad": "Sedih", "awkward": "Canggung", "confused": "Bingung",
-            "shocked": "Kaget"}
+            "shocked": "Kaget", "wholesome": "Wholesome"}
 
 CUES = {
     "funny": [
@@ -28,7 +28,7 @@ CUES = {
     "sad": [
         r"sad", r"cry(ing)?", r"tears?", r"miss (you|him|her|them)", r"i'?m sorry", r"sorry",
         r"rip", r"passed away", r"died", r"death", r"hurt(s)?", r"heartbroken", r"lonely",
-        r"depress\w*", r"i love you", r"thank you for everything", r"goodbye",
+        r"depress\w*", r"goodbye",
         r"sedih", r"nangis", r"kangen", r"maaf", r"meninggal", r"sakit hati", r"kecewa",
     ],
     "awkward": [
@@ -45,6 +45,15 @@ CUES = {
         r"oh my god", r"omg", r"oh my", r"what the", r"no way", r"holy", r"yo+",
         r"are you serious", r"insane", r"crazy", r"astaga", r"gila", r"serius",
         r"kaget", r"ya allah",
+    ],
+    "wholesome": [           # kindness, gratitude, pride, a sweet moment
+        r"i love (you|y'?all|chat|this)", r"love you( guys| chat| bro)?", r"thank you",
+        r"thanks? (so much|a lot|guys|chat|bro)", r"appreciate (it|you|y'?all)",
+        r"(so |i'?m )?proud of (you|him|her|them|myself)", r"bless(ed|ings?)?", r"aw+",
+        r"so (sweet|cute|nice|kind)", r"that'?s (so )?(sweet|wholesome|beautiful)", r"hug",
+        r"wholesome", r"grateful", r"you deserve( it)?", r"my (mom|mother|dad|brother|sister)",
+        r"family", r"terima ?kasih", r"makasih", r"sayang", r"bangga", r"peluk", r"terharu",
+        r"alhamdulillah", r"baik banget", r"lucu banget",
     ],
 }
 _CUE_RE = {m: re.compile(r"(?<![\w'])(?:" + "|".join(p) + r")(?![\w'])", re.I)
@@ -120,6 +129,9 @@ def score(sig: dict, start: float, end: float) -> dict:
                    * (1.0 if t["awkward"] else 0.6),
         "confused": 0.7 * _sat(t["confused"], 4) + 0.3 * _sat(q, 8),
         "shocked": 0.55 * _sat(max(0.0, shock - 0.1), 0.45) + 0.45 * _sat(t["shocked"], 4),
+        # needs the words: a sweet moment is said, not heard
+        "wholesome": (0.8 * _sat(t["wholesome"], 3) + 0.2 * _sat(max(0.0, laugh - 0.06), 0.3))
+                     * (1.0 if t["wholesome"] else 0.0),
     }
     best = max(sc, key=sc.get)
     why = {
@@ -128,6 +140,7 @@ def score(sig: dict, start: float, end: float) -> dict:
         "awkward": f"{pauses} dtk jeda canggung, {t['awkward']:.0f} kata canggung",
         "confused": f"{t['confused']:.0f} ungkapan bingung, {q:.0f} pertanyaan",
         "shocked": f"teriakan/kaget (puncak {shock:.0%}), {t['shocked']:.0f} kata kaget",
+        "wholesome": f"{t['wholesome']:.0f} ungkapan hangat (terima kasih, bangga, sayang)",
     }[best]
     return {"scores": {k: round(v, 3) for k, v in sc.items()}, "mood": best,
             "strength": round(sc[best], 3), "why": why}
