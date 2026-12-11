@@ -69,7 +69,7 @@ TEMPLATES = {
 }
 TEMPLATES["any"] = [t for k in ("shocked", "funny", "confused") for t in TEMPLATES[k]]
 TEMPLATES_EN = TEMPLATES["any"]
-WORDS_MAX = 16
+WORDS_MAX = 18
 
 
 def lang_ok(lang: str) -> bool:

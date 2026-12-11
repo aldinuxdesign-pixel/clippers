@@ -30,6 +30,7 @@ def need(binary: str) -> None:
 # Homebrew has to compile ffmpeg-full from source for hours):
 #   micromamba create -p .ffmpeg/env -c conda-forge "ffmpeg=*=gpl*"
 _FFMPEG_DIRS = [str(Path(__file__).resolve().parent.parent / ".ffmpeg" / "env" / "bin"),
+                str(Path(__file__).resolve().parent.parent / ".ffmpeg" / "env" / "Library" / "bin"),
                 "/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin",
                 "/home/linuxbrew/.linuxbrew/opt/ffmpeg-full/bin"]
 _FFMPEG: dict | None = None
@@ -64,11 +65,12 @@ def setup_ffmpeg() -> dict:
                 break
     note = None
     if not best:
-        note = "ffmpeg tidak ditemukan. Pasang dulu (Mac: brew install ffmpeg-full)."
+        note = "ffmpeg tidak ditemukan. Jalankan scripts/setup-ffmpeg.sh (Windows: start-portal.bat)."
     elif not libass:
         note = ("ffmpeg ini tidak punya libass, jadi caption tidak bisa di-render. "
-                "Mac: brew install ffmpeg-full (portal akan memakainya otomatis), "
-                "atau set AUTOCLIP_FFMPEG_DIR ke folder ffmpeg yang mendukung libass.")
+                "Jalankan scripts/setup-ffmpeg.sh (Windows: start-portal.bat memasangnya), "
+                "portal akan memakainya otomatis; atau set AUTOCLIP_FFMPEG_DIR ke folder "
+                "ffmpeg yang mendukung libass.")
     _FFMPEG = {"path": best, "libass": libass, "note": note}
     return _FFMPEG
 

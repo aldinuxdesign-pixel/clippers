@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 # Start the autoclip portal (macOS / Linux). First run installs the packages.
 cd "$(dirname "$0")"
-command -v ffmpeg >/dev/null || { echo "ffmpeg not found: install it first"; exit 1; }
-if [ ! -f .venv/installed.ok ]; then
+# ffmpeg with libass (captions): the same conda-forge build on every machine
+has_ass() { [ -x "$1" ] && "$1" -hide_banner -filters 2>/dev/null | awk '$2=="ass"{f=1} END{exit !f}'; }
+if ! has_ass .ffmpeg/env/bin/ffmpeg; then
+  bash scripts/setup-ffmpeg.sh || { echo "ffmpeg setup failed (see above)"; exit 1; }
+fi
+# packages: installed again whenever a requirements file changes (after a git pull)
+REQS="requirements.txt requirements-voice.txt requirements-music.txt"
+STAMP="$(cat $REQS | shasum | cut -c1-16)"
+if [ "$(cat .venv/installed.ok 2>/dev/null)" != "$STAMP" ]; then
   echo "First-time setup, this takes a few minutes..."
   if [ ! -x .venv/bin/python ]; then
     # Some packages (onnxruntime for Whisper) lag behind the newest Python,
@@ -19,7 +26,8 @@ if [ ! -f .venv/installed.ok ]; then
     echo "Using $PY ($("$PY" --version))"
     "$PY" -m venv .venv || exit 1
   fi
-  .venv/bin/python -m pip install -r requirements.txt || exit 1
-  touch .venv/installed.ok
+  .venv/bin/python -m pip install -r requirements.txt -r requirements-voice.txt \
+    -r requirements-music.txt || exit 1
+  echo "$STAMP" > .venv/installed.ok
 fi
 exec .venv/bin/python -m portal "$@"

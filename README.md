@@ -39,33 +39,38 @@ Masukkan link YouTube (atau file video), lalu tool ini otomatis:
 
 ## Instalasi
 
-Kalau pakai portal, cukup pasang Python dan ffmpeg lalu jalankan
-`start-portal` (lihat di bawah). Untuk terminal: butuh Python 3.10–3.13 (disarankan 3.12; di Mac: `brew install python@3.12`) dan [ffmpeg](https://ffmpeg.org/download.html) (versi yang
-mendukung libass). Di Mac, `brew install ffmpeg` versi baru **tidak** menyertakan
-libass. Tiga pilihan, semuanya dipakai otomatis walau tidak ada di PATH:
+Kalau pakai portal, cukup pasang Python 3.10–3.13 (disarankan 3.12; di Mac:
+`brew install python@3.12`) lalu jalankan `start-portal` (lihat di bawah). Saat
+pertama jalan, dan setiap kali file `requirements*.txt` berubah setelah `git pull`,
+launcher otomatis memasang:
 
-- **Mac Intel / macOS lama (disarankan, tanpa kompilasi):** ffmpeg siap pakai dari
-  conda-forge ke folder `.ffmpeg/` di proyek (±300 MB, tanpa sudo):
-  ```bash
-  mkdir -p .ffmpeg/tools && curl -sSL -o .ffmpeg/tools/micromamba \
-    https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64
-  chmod +x .ffmpeg/tools/micromamba
-  MAMBA_ROOT_PREFIX=.ffmpeg/mamba .ffmpeg/tools/micromamba create -y -p .ffmpeg/env -c conda-forge "ffmpeg=*=gpl*"
-  ```
-  (Mac Apple Silicon: ganti `osx-64` dengan `osx-arm64`.)
-- `brew install ffmpeg-full`: di macOS yang tidak lagi didukung penuh Homebrew ini
-  berarti mengompilasi ±70 paket dari source (berjam-jam).
-- Build lain: `AUTOCLIP_FFMPEG_DIR=/folder/berisi/ffmpeg`.
+- **ffmpeg 9.1 (GPL, conda-forge)** dengan libass ke folder `.ffmpeg/` di proyek
+  (±300 MB, tanpa sudo/Homebrew), lewat `scripts/setup-ffmpeg.sh` (Mac/Linux) atau
+  `start-portal.bat` (Windows). Build yang sama di setiap komputer, jadi hasil
+  render-nya sama.
+- Semua paket Python: `requirements.txt`, `requirements-voice.txt` (narasi Kokoro)
+  dan `requirements-music.txt` (detektor suara & musik).
+- Model (Whisper, YuNet, Kokoro, detektor suara) diunduh otomatis saat pertama
+  dipakai, dengan cek checksum.
+
+Untuk terminal tanpa portal:
 
 ```bash
-pip install -r requirements.txt
+bash scripts/setup-ffmpeg.sh
+pip install -r requirements.txt -r requirements-voice.txt -r requirements-music.txt
 ```
 
-Untuk pemilihan klip oleh AI (disarankan), masuk ke akun Claude Console:
+ffmpeg lain juga bisa: `AUTOCLIP_FFMPEG_DIR=/folder/berisi/ffmpeg` (harus mendukung
+libass; `brew install ffmpeg` versi baru tidak).
 
-```bash
-ant auth login   # atau set ANTHROPIC_API_KEY
-```
+**Yang tidak ikut `git pull`** (data lokal tiap komputer): `portal_data/` (proyek,
+logo, cache unduhan), `output/`, `creators.json` dan login Claude. Logo perlu diunggah
+lagi di portal PC lain.
+
+Untuk pemilihan klip oleh AI (disarankan), pasang [Claude Code](https://claude.com/claude-code)
+dan login dengan akun langganan Claude (`claude` lalu `/login`). autoclip memakai
+langganan itu lewat `claude -p` (model Opus, masuk limit langganan, tanpa tagihan API).
+Alternatif: API key (`ant auth login` atau `ANTHROPIC_API_KEY`) dengan `--ai-backend api`.
 
 Tanpa itu, tool tetap jalan dengan penilai bawaan, tapi hasilnya kurang tajam
 dan judulnya hanya kalimat pertama klip.

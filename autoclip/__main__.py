@@ -416,6 +416,13 @@ def main(argv=None) -> None:
             outdir.mkdir(parents=True, exist_ok=True)
             plan_path.write_text(json.dumps(plan, default=float), encoding="utf-8")
     if args.plan_only:
+        for i, c in enumerate(clips, 1):        # the copy, to read before rendering
+            log(f"     copy {i:2d}: title: {c.title}")
+            log(f"              hook: {c.hook}")
+            if c.description:
+                log(f"              description: {c.description}")
+            if c.hashtags:
+                log(f"              hashtags: {' '.join(c.hashtags)}")
         return
 
     log("5/5  Rendering clips")
