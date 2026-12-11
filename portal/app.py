@@ -92,10 +92,9 @@ CHOICE["scan"] = {"auto", "full"}
 CHOICE["max_height"] = {"1080", "720", "480"}
 CHOICE["transition"] = {"fade", "fadeblack", "fadewhite", "dissolve", "smoothleft", "smoothup",
                         "zoomin", "circleopen", "radial"}
-# the creator credit is always on in the portal (house rule), so no "no_credit" here
 FLAGS = {"no_ai", "no_hook", "no_zoom", "no_progress", "no_captions", "no_uppercase",
          "no_hook_first", "no_voiceover", "no_bleep", "no_safety", "no_effects",
-         "no_score"}
+         "no_score", "no_credit"}
 
 
 LOGOS = DATA / "logos"

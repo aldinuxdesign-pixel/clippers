@@ -114,7 +114,8 @@ def parse_args(argv=None):
     g.add_argument("--zoom-amount", type=float, default=0.12)
     g.add_argument("--no-progress", action="store_true", help="no progress bar")
     g.add_argument("--no-credit", action="store_true",
-                   help="don't show the creator credit (breaks most clipping-program rules)")
+                   help="no creator credit on the video itself (it stays in the post "
+                        "descriptions); many clipping programs require it on screen")
 
     g = p.add_argument_group("creator credit (shown on every clip and in every caption)")
     g.add_argument("--creator", default="", help="creator name, e.g. IShowSpeed (from the video)")
@@ -394,7 +395,7 @@ def main(argv=None) -> None:
         for n in creator["notes"]:
             log(f"     note: {n}")
         if args.no_credit:
-            log("     warning: --no-credit breaks the house rule 'credit the creator on every clip'")
+            log("     credit: not shown on the video (--no-credit); it stays in the descriptions")
         if args.hook_first and not args.no_voiceover:
             from . import voiceover
             voiceover.write_scripts(clips, creator.get("name") or creator.get("handle", ""), lang)

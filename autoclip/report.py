@@ -79,7 +79,10 @@ def compliance(clips, rights: dict, args, extra: list[dict]) -> list[dict]:
     out = []
     credit_ok = bool(rights.get("credit")) and not args.no_credit and bool(cr.get("handle"))
     out.append({"rule": "credit", "status": "ok" if credit_ok else "warn",
-                "note": (f"Di video: “{rights.get('credit')}”. " if rights.get("credit") else
+                "note": ("Kredit di video dimatikan; kredit tetap ada di deskripsi. "
+                         "Cek aturan program clipper: banyak yang mewajibkan kredit di layar. "
+                         if args.no_credit else
+                         f"Di video: “{rights.get('credit')}”. " if rights.get("credit") else
                          "Kredit di video mati. ") +
                         ("" if cr.get("handle") else "@handle belum ada. ") +
                         ("Link stream asli ada di caption." if not cr.get("stream_from_source")

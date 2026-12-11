@@ -64,7 +64,7 @@ def main(argv=None) -> None:
                            else d.get("voiceover_script", "")))
     if not clip.voiceover.strip():
         args.no_voiceover = True
-    credit = data["rights"].get("credit", "")
+    credit = "" if args.no_credit else data["rights"].get("credit", "")
     loud = highlights.loudness_per_second(source.video, source.duration, work)
     facecam = None
     if args.layout in ("auto", "split"):
