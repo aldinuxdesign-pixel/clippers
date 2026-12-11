@@ -248,14 +248,20 @@ yang menemukannya. Tiap jenis punya edit sendiri:
 Maksimal satu efek berat per 5 detik dan 4 beat per klip. Semua efek suara
 dibuat dari rumus (tanpa sampel, jadi bebas hak cipta).
 
-**Narasi pembuka (Kokoro):** tiap klip mendapat satu kalimat
-narator (±3 detik), misalnya *"IShowSpeed was not ready for what happens
-next."*. Suara itu diputar di awal di atas cuplikan reaksi terbesar klip (audio
+**Narasi pembuka (Kokoro):** tiap klip mendapat komentar narator di awal,
+sebelum klip utama. Di mode stream komentarnya **selalu menyebut sumber** dulu,
+lalu pendapat atau konteks dari clipper (±5–6 detik), misalnya *"From
+IShowSpeed's stream: he really thought this ending was a joke, and chat knew
+better."*. Kalimat yang belum menyebut kreator otomatis diberi awalan *"From
+<kreator>'s stream/video:"*. Ini bagian dari membuat klip menjadi ulasan/komentar
+yang menyebut sumber, tapi **bukan pengganti izin**: simpan kreator ke daftar
+kreator (dengan catatan izin) setelah kamu mendapat izinnya. Suara itu diputar di awal di atas cuplikan reaksi terbesar klip (audio
 aslinya diredam ke 18%), lalu langsung masuk ke klip dari awal; hook tidak
 diputar ulang. Default suara `am_fenrir` (paling ekspresif) dengan kecepatan 1.15 dan kalimat bersemangat per mood. Script-nya ditulis Claude (atau
 template kalau tanpa AI). Di portal kamu bisa mengedit kalimatnya, memilih suara,
 lalu klik **Render ulang** untuk klip itu saja. Butuh
-`pip install -r requirements-voice.txt` (model ±330 MB ke `models/kokoro`).
+`pip install -r requirements-voice.txt` (Kokoro versi ONNX, tanpa torch, jalan di Mac Intel;
+model ±350 MB otomatis ke `models/kokoro-onnx`).
 Kokoro belum punya suara bahasa Indonesia, jadi narasi hanya dibuat untuk video
 berbahasa Inggris (juga es/fr/hi/it/pt). Opsi: `--no-voiceover`,
 `--vo-voice am_michael|am_fenrir|am_puck|af_heart|af_bella|bm_george|bf_emma`,

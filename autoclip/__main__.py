@@ -285,6 +285,11 @@ def main(argv=None) -> None:
         rt = plan["rights"]
         log(f"3/5  Finding the best moments: using the {len(clips)} picked last time "
             "(--resume)")
+        if args.hook_first and not args.no_voiceover:   # narration that names its source
+            from . import voiceover
+            who = rt.get("creator") or {}
+            voiceover.write_scripts(clips, who.get("name") or who.get("handle", ""), lang,
+                                    args.content, "stream" if source.was_live else "video")
         log("4/5  Rights check: from last time")
         fill = [q for c in clips
                 for q in highlights.untranscribed(sig.get("covered"), c.start, c.end)]
@@ -388,7 +393,8 @@ def main(argv=None) -> None:
             log("     warning: --no-credit breaks the house rule 'credit the creator on every clip'")
         if args.hook_first and not args.no_voiceover:
             from . import voiceover
-            voiceover.write_scripts(clips, creator.get("name") or creator.get("handle", ""), lang)
+            voiceover.write_scripts(clips, creator.get("name") or creator.get("handle", ""), lang,
+                                    args.content, "stream" if source.was_live else "video")
             for i, c in enumerate(clips, 1):
                 if c.voiceover:
                     log(f"     narration {i:2d}: {c.voiceover}")

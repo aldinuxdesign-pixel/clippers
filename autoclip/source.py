@@ -30,6 +30,7 @@ class Source:
     height: int = 0
     has_audio: bool = True
     live_chat: bool = False                        # a stream VOD with chat replay
+    was_live: bool = False                         # the video was a live stream
 
 
 def is_url(s: str) -> bool:
@@ -166,4 +167,5 @@ def _download(url: str, cache_root: Path, args) -> Source:
         url=info.get("webpage_url") or url, video_id=info.get("id") or vid,
         duration=float(info.get("duration") or dur), license=info.get("license") or "",
         heatmap=info.get("heatmap") or [], captions=pick, width=w, height=h, has_audio=aud,
-        live_chat="live_chat" in (info.get("subtitles") or {}))
+        live_chat="live_chat" in (info.get("subtitles") or {}),
+        was_live=bool(info.get("was_live")) or info.get("live_status") == "was_live")

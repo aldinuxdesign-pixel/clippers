@@ -49,12 +49,25 @@ def main(argv=None) -> None:
                                        [(max(0.0, d["start"] - 30), d["end"] + 30)])
 
     hk = d.get("hook_first") or {}
+    if not hk:   # rendered without narration: the picked hook is still in plan.json
+        try:
+            pc = json.loads((outdir / "plan.json").read_text(encoding="utf-8"))["clips"][me.index]
+            if pc.get("hook_start") is not None and abs(pc["start"] - d["start"]) < 0.5:
+                hk = {"start": pc["hook_start"], "end": pc["hook_end"]}
+        except (OSError, ValueError, KeyError, IndexError):
+            pass
     clip = Clip(start=d["start"], end=d["end"], title=d["title"], hook=d.get("hook", ""),
                 emphasis=d.get("emphasis", []), file=str(outdir / d["file"]),
                 hook_start=hk.get("start"), hook_end=hk.get("end"),
                 mood=d.get("mood", ""), beats=d.get("beats") or [],
                 voiceover=(me.voiceover if me.voiceover is not None
                            else d.get("voiceover_script", "")))
+    if me.voiceover is None and clip.voiceover.strip() and args.content == "stream":
+        from . import voiceover               # an old line: make it name its source
+        who = data["rights"].get("creator") or {}
+        clip.voiceover = voiceover.credit_line(
+            clip.voiceover, (who.get("name") or who.get("handle", "")).lstrip("@") or
+            "the streamer", "stream" if source.was_live else "video")
     if not clip.voiceover.strip():
         args.no_voiceover = True
     credit = data["rights"].get("credit", "")
