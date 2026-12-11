@@ -131,7 +131,7 @@ python -m autoclip podcast.mp4 --layout blur --style clean
 | `--content cutscene` | Video game playthrough / cutscene: cari twist, reveal, aksi besar, dialog ikonik; musik game boleh, ditandai (lagu bervokal tidak). Default tata letak **band**: video di-zoom di tengah (1080×960) dengan bar hitam di atas (logo `--logo`) dan di bawah (caption); `--layout fill` = full screen 9:16. Tanpa zoom mendadak: bar hitam & subtitle game dibuang, kamera diam per shot saat subjek diam, dan mengikuti subjek yang bergerak dengan halus seperti gimbal (maks. 45% lebar frame per detik). Wajah dicari dengan YuNet (model OpenCV, ±230 KB, diunduh otomatis ke `models/yunet`); shot tanpa wajah dibingkai ke focal point (saliency, garis/bentuk, gerakan) bukan langit kosong. Komposisi golden ratio: subjek kecil di garis 38,2%/61,8%, close-up di tengah. Wajah utama selalu utuh, tidak ada wajah terpotong setengah (wajah yang tidak muat: frame utuh di latar blur). `--layout blur` = selalu frame utuh |
 | `--scan full` | Transkripsi seluruh video panjang (default `auto`: hanya bagian panas) |
 | `--no-comments --no-chat` | Jangan baca komentar / chat replay |
-| `--no-credit` | Tanpa teks kredit kreator di video (kredit tetap ada di deskripsi postingan). Di portal: centang *Kredit kreator di video*. Banyak program clipper mewajibkan kredit di layar |
+| `--credit` | Tampilkan juga teks kredit kreator di bawah video. Default: kredit hanya di deskripsi postingan (`--no-credit`). Di portal: centang *Kredit kreator di video*. Nyalakan kalau program clipper mewajibkan kredit di layar |
 | `--logo FILE` | Logo (PNG transparan paling bagus) di atas setiap klip: di tengah bar atas untuk layout band, di atas layar untuk layout lain. Di portal: unggah di bawah *Tata letak* |
 | `--no-score` | Ketat: tanpa musik sama sekali. Default: musik instrumental (score game) boleh, klipnya ditandai **potensi copyright**; lagu bervokal selalu dibuang |
 | `--min-len 20 --max-len 60 --ideal-len 35` | Durasi klip (detik) |
@@ -197,9 +197,10 @@ ubah pitch, speed-up, noise, frame/border, dll.):
 
 Yang dilakukan tool ini (aturan rumah, berlaku untuk **semua** kreator):
 
-1. **Kredit kreator di setiap klip:** "Credit: Nama (@handle)" tampil di video
-   sepanjang klip, dan setiap caption memuat nama, @handle, dan link stream asli
-   (dengan timestamp momen itu kalau link-nya video yang sama).
+1. **Kredit kreator di setiap klip:** setiap caption/deskripsi memuat nama,
+   @handle, dan link stream asli (dengan timestamp momen itu kalau link-nya video
+   yang sama). Teks "Credit: Nama (@handle)" di bawah video defaultnya mati;
+   nyalakan dengan `--credit` (portal: *Kredit kreator di video*).
 2. **Editing sendiri, bukan repost:** narasi Kokoro di awal di atas cuplikan
    momen terbaik (tanpa suara aslinya), lalu langsung masuk ke klip dari awal.
    Ditambah split-screen facecam, efek reaksi, caption per kata, judul, dan kolom
@@ -255,14 +256,20 @@ yang menemukannya. Tiap jenis punya edit sendiri:
 Maksimal satu efek berat per 5 detik dan 4 beat per klip. Semua efek suara
 dibuat dari rumus (tanpa sampel, jadi bebas hak cipta).
 
+**Ubah klip yang sudah jadi:** di portal, tiap kartu klip punya *Pengaturan klip ini*:
+kredit kreator di video, caption, huruf kapital, judul hook, zoom, progress bar, efek
+reaksi, sensor kata kasar, layout, gaya caption, transisi, dan warna kata aktif. Ubah,
+lalu klik **↻ Render ulang klip ini** (±1 menit); momennya tetap sama dan pengaturannya
+tersimpan untuk klip itu. *Render ulang semua* memakai lagi pengaturan proyek.
+
 **Narasi pembuka (Kokoro):** tiap klip mendapat satu kalimat narator
 (±3 detik), misalnya *"Speed was not ready for what happens next!"*. Narasi
-tidak menyebut sumber video, karena kredit kreator sudah tampil di layar dan
-di deskripsi. Suara itu diputar di awal di atas cuplikan reaksi terbesar klip (audio
+tidak menyebut sumber video, karena kredit kreator sudah ada di deskripsi
+(dan di layar kalau `--credit` dinyalakan). Suara itu diputar di awal di atas cuplikan reaksi terbesar klip (audio
 aslinya diredam ke 18%), lalu langsung masuk ke klip dari awal; hook tidak
 diputar ulang. Default suara `am_fenrir` (paling ekspresif) dengan kecepatan 1.15 dan kalimat bersemangat per mood. Script-nya ditulis Claude (atau
 template kalau tanpa AI). Di portal kamu bisa mengedit kalimatnya, memilih suara,
-lalu klik **Render ulang** untuk klip itu saja. Butuh
+lalu klik **Render ulang klip ini** untuk klip itu saja. Butuh
 `pip install -r requirements-voice.txt` (Kokoro versi ONNX, tanpa torch, jalan di Mac Intel;
 model ±350 MB otomatis ke `models/kokoro-onnx`).
 Kokoro belum punya suara bahasa Indonesia, jadi narasi hanya dibuat untuk video

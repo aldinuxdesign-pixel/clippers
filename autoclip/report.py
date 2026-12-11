@@ -77,10 +77,11 @@ def compliance(clips, rights: dict, args, extra: list[dict]) -> list[dict]:
     music_checked = all(c.music.get("checked") for c in clips) if clips else False
     music_hits = [i + 1 for i, c in enumerate(clips) if c.music.get("seconds", 0) > 0]
     out = []
-    credit_ok = bool(rights.get("credit")) and not args.no_credit and bool(cr.get("handle"))
+    credit_ok = bool(cr.get("handle")) and (args.no_credit or bool(rights.get("credit")))
     out.append({"rule": "credit", "status": "ok" if credit_ok else "warn",
-                "note": ("Kredit di video dimatikan; kredit tetap ada di deskripsi. "
-                         "Cek aturan program clipper: banyak yang mewajibkan kredit di layar. "
+                "note": ("Kredit (nama, @handle, link) ada di deskripsi; tidak tampil di video "
+                         "(default). Kalau program clipper mewajibkan kredit di layar, nyalakan "
+                         "--credit / centang Kredit kreator di video. "
                          if args.no_credit else
                          f"Di video: “{rights.get('credit')}”. " if rights.get("credit") else
                          "Kredit di video mati. ") +

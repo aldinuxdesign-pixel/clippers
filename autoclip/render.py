@@ -782,10 +782,18 @@ def build_ass(words: list[Word], dur: float, clip: Clip, credit: str, args,
         x, y = _layout_pos(layout, a + 0.05, face_win, "meme") or (540, 640)
         big = b["kind"] in ("overreact", "hype")
         col = MEME_COLOR.get(b["kind"])
+        text = _clean(b["text"])
+        # keep long text inside the frame: estimate its width (measured ~0.44 em per
+        # lowercase character in this font, 0.5 leaves room), shrink if still too wide
+        size = 118 if big else 80
+        w = len(text) * size * (0.62 if text.isupper() else 0.5)
+        if w > 1000:
+            size, w = int(size * 1000 / w), 1000
+        x = int(min(max(x, 40 + w / 2), 1040 - w / 2))
         style = (f"{{\\an5\\pos({x},{y})\\frz{-4 if big else 6}"
-                 + (f"\\c{_bgr(col)}" if col else "") + ("\\fs118" if big else "")
+                 + (f"\\c{_bgr(col)}" if col else "") + f"\\fs{size}"
                  + "\\fscx70\\fscy70\\t(0,130,\\fscx100\\fscy100)\\fad(0,220)}")
-        ev(a, e, "Meme", style + _clean(b["text"]), layer=3)
+        ev(a, e, "Meme", style + text, layer=3)
     if credit:
         ev(0.0, dur, "Credit", _clean(credit), layer=1)
     return "\n".join(lines) + "\n"

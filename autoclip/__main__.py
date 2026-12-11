@@ -113,9 +113,12 @@ def parse_args(argv=None):
     g.add_argument("--no-zoom", action="store_true", help="no punch-in zooms")
     g.add_argument("--zoom-amount", type=float, default=0.12)
     g.add_argument("--no-progress", action="store_true", help="no progress bar")
-    g.add_argument("--no-credit", action="store_true",
-                   help="no creator credit on the video itself (it stays in the post "
-                        "descriptions); many clipping programs require it on screen")
+    # on-video credit is off by default: the credit goes in the post descriptions
+    g.add_argument("--credit", dest="no_credit", action="store_false", default=True,
+                   help="show the creator credit at the bottom of the video too (default: "
+                        "only in the post descriptions); some clipping programs require it")
+    g.add_argument("--no-credit", dest="no_credit", action="store_true", default=True,
+                   help="no creator credit on the video itself (the default)")
 
     g = p.add_argument_group("creator credit (shown on every clip and in every caption)")
     g.add_argument("--creator", default="", help="creator name, e.g. IShowSpeed (from the video)")

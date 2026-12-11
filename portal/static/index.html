@@ -125,6 +125,19 @@ const ago = t => { const d=(Date.now()/1000-t); if(d<60) return "baru saja"; if(
 const STATUS = {queued:"antri", running:"proses", done:"selesai", failed:"gagal", cancelled:"batal"};
 const LAYOUTS = [["auto","Otomatis"],["split","Split facecam"],["face","Ikuti wajah"],["band","Bingkai + logo"],["fill","Full 9:16"],["blur","Latar blur"],["center","Tengah"]];
 const STYLES = [["bold","Tebal"],["clean","Bersih"],["minimal","Minimal"]];
+const TRANSITIONS = [["fade","Fade halus"],["fadeblack","Fade lewat hitam"],["fadewhite","Kilatan putih"],["zoomin","Zoom masuk"],["smoothleft","Geser ke kiri"],["circleopen","Lingkaran membuka"]];
+// a finished clip's own settings: the job's options, then what was set for this clip
+function clipOpts(j, i){
+  const e = {...(j.options||{}), ...((j.clip_opts||{})[i]||{})}, on = k => !e["no_"+k];
+  const tg = [["credit","Kredit kreator di video", e.no_credit===false],["captions","Caption",on("captions")],
+    ["uppercase","Huruf kapital",on("uppercase")],["hook","Judul hook",on("hook")],["zoom","Zoom punch-in",on("zoom")],
+    ["progress","Progress bar",on("progress")],["effects","Efek reaksi",on("effects")],["bleep","Sensor kata kasar",on("bleep")]];
+  const sel = (k, list, cur) => `<select data-o="${k}" title="${k}">${list.map(([v,n])=>`<option value="${v}" ${v===cur?"selected":""}>${n}</option>`).join("")}</select>`;
+  return `<details class="adv"><summary>Pengaturan klip ini (ubah, lalu Render ulang)</summary>
+    <div class="toggles">${tg.map(([k,n,v])=>`<label class="tg"><input type="checkbox" data-o="${k}" ${v?"checked":""}>${n}</label>`).join("")}</div>
+    <div class="toolbar">${sel("layout",LAYOUTS,e.layout||"auto")}${sel("style",STYLES,e.style||"bold")}${sel("transition",TRANSITIONS,e.transition||"fade")}
+      <input type="color" data-o="highlight" value="${esc(e.highlight||"#ffd60a")}" title="Warna kata aktif"></div></details>`;
+}
 const CONTENTS = [["stream","Stream / podcast / vlog"],["cutscene","Game cutscene / playthrough"]];
 const STEPS = ["Unduh","Transkrip","Pilih momen","Cek hak cipta","Render"];
 let timer = null, status = {};
@@ -197,7 +210,7 @@ function homeView(){
         <label class="tg"><input type="checkbox" id="e_hook" checked>Judul hook</label>
         <label class="tg"><input type="checkbox" id="e_zoom" checked>Zoom punch-in</label>
         <label class="tg"><input type="checkbox" id="e_progress" checked>Progress bar</label>
-        <label class="tg" title="Teks kredit kreator di bagian bawah video. Kredit di deskripsi postingan selalu ada. Banyak program clipper mewajibkan kredit di layar."><input type="checkbox" id="e_credit" checked>Kredit kreator di video</label>
+        <label class="tg" title="Teks kredit kreator di bagian bawah video. Default mati: kredit (nama, @handle, link) selalu ada di deskripsi postingan. Nyalakan kalau program clipper mewajibkan kredit di layar."><input type="checkbox" id="e_credit">Kredit kreator di video</label>
         <label class="tg"><input type="checkbox" id="e_hookfirst" checked>Narasi + hook di awal</label>
         <label class="tg"><input type="checkbox" id="e_effects" checked>Efek reaksi (*shocked*, zoom, full-face)</label>
         <label class="tg"><input type="checkbox" id="e_vo" checked>Narasi komentar (Kokoro)</label>
@@ -437,8 +450,9 @@ function renderDone(j){
           ${(c.beats||[]).length?`<p class="small">Efek: ${c.beats.map(b=>`${fmt(b.t)} ${esc(b.text)}`).join(" · ")}</p>`:""}
           ${hk?`<p class="small">Narasi pembuka (Kokoro, di atas cuplikan hook)${c.voiceover?` · ${c.voiceover.length.toFixed(1)} dtk`:""}</p>
           <textarea class="in" data-f="vo" maxlength="200" placeholder="Kosongkan = tanpa narasi">${esc(c.voiceover_script ?? (c.voiceover||{}).text ?? "")}</textarea>
-          <div class="toolbar"><select data-f="voice" style="flex:1"><option value="am_fenrir">Fenrir (pria, US, paling ekspresif)</option><option value="am_puck">Puck (pria, US, cepat)</option><option value="am_michael">Michael (pria, US, tenang)</option><option value="af_heart">Heart (wanita, US)</option><option value="af_bella">Bella (wanita, US)</option><option value="bm_george">George (pria, UK)</option><option value="bf_emma">Emma (wanita, UK)</option></select>
-            <button class="btn ghost" data-rr="${i}">Render ulang</button></div>`:""}
+          <div class="toolbar"><select data-f="voice" style="flex:1"><option value="am_fenrir">Fenrir (pria, US, paling ekspresif)</option><option value="am_puck">Puck (pria, US, cepat)</option><option value="am_michael">Michael (pria, US, tenang)</option><option value="af_heart">Heart (wanita, US)</option><option value="af_bella">Bella (wanita, US)</option><option value="bm_george">George (pria, UK)</option><option value="bf_emma">Emma (wanita, UK)</option></select></div>`:""}
+          ${clipOpts(j, i)}
+          <div class="toolbar"><button class="btn ghost" data-rr="${i}" title="Render klip ini lagi dengan narasi dan pengaturan di atas (±1 menit)">↻ Render ulang klip ini</button></div>
           <p class="small">Komentar kamu (masuk ke caption)</p>
           <textarea class="in" data-f="commentary" placeholder="Tulis pendapat/reaksimu tentang momen ini…">${esc(st.commentary ?? c.commentary ?? "")}</textarea>
           <div class="ptabs">${["youtube","tiktok","instagram"].map(k=>`<button data-tab="${k}" class="${k==="tiktok"?"on":""}">${{youtube:"YouTube",tiktok:"TikTok",instagram:"Instagram"}[k]}</button>`).join("")}</div>
@@ -467,9 +481,13 @@ function renderDone(j){
     if(t.dataset.copy!==undefined){ await navigator.clipboard.writeText($('[data-f="post"]',a).value).catch(()=>{}); toast("Caption disalin"); }
     if(t.dataset.rr!==undefined){
       t.disabled=true; const old=t.textContent; t.textContent="Merender… (±1 menit)";
+      const vo=$('[data-f="vo"]',a), vs=$('[data-f="voice"]',a), opts={};
+      a.querySelectorAll("[data-o]").forEach(x=>{ opts[x.dataset.o] = x.type==="checkbox" ? x.checked : x.value; });
+      const body={opts}; if(vo) body.voiceover=vo.value.trim(); if(vs) body.vo_voice=vs.value;
       try{ const c = await api(`/api/jobs/${j.id}/clips/${i}/render`,{method:"POST",headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({voiceover:$('[data-f="vo"]',a).value.trim(), vo_voice:$('[data-f="voice"]',a).value})});
-        Object.assign(d.clips[i], c); $("video",a).src = c.url+"#t=0.1"; toast("Klip dirender ulang"); }
+          body:JSON.stringify(body)});
+        Object.assign(d.clips[i], c); j.clip_opts={...(j.clip_opts||{}), [i]:c.clip_opts||{}};
+        $("video",a).src = c.url+"#t=0.1"; toast("Klip dirender ulang"); }
       catch(err){ toast(err.message); }
       t.disabled=false; t.textContent=old;
     }

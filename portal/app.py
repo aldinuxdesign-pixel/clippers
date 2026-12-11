@@ -164,6 +164,9 @@ def build_args(opts: dict) -> list[str]:
     for k in FLAGS:
         if opts.get(k):
             args.append(f"--{k.replace('_', '-')}")
+    # the on-video credit is off by default; the checkbox sends no_credit: false to show it
+    if opts.get("no_credit") is False:
+        args.append("--credit")
     return args
 
 # ------------------------------------------------------------------ worker
@@ -461,7 +464,8 @@ def rerender_job(jid: str):
         plan = json.loads(p.read_text(encoding="utf-8"))
         plan["done"] = {}                      # nothing counts as rendered any more
         p.write_text(json.dumps(plan, default=float), encoding="utf-8")
-    job = update_job(jid, status="queued", error=None, finished=None,
+    # every clip is rendered with the job's settings again, so per-clip ones are dropped
+    job = update_job(jid, status="queued", error=None, finished=None, clip_opts={},
                      stage_label="Render ulang dengan fitur terbaru")
     with open(_job_path(jid) / "log.txt", "a", encoding="utf-8") as f:
         f.write("\n--- render again: same clips, current camera, narration and layout ---\n")
@@ -553,16 +557,49 @@ async def save_creator(c: dict = Body(...)):
 
 _rendering: set[str] = set()
 
+# options a finished clip can change on its own (only how it is rendered, not which
+# moment it is): checkbox name -> the job option it turns off
+CLIP_TOGGLES = {"credit": "no_credit", "captions": "no_captions", "uppercase": "no_uppercase",
+                "hook": "no_hook", "zoom": "no_zoom", "progress": "no_progress",
+                "effects": "no_effects", "bleep": "no_bleep"}
+CLIP_CHOICES = ("layout", "style", "transition")
+
+
+def _clip_overrides(o: dict) -> dict:
+    """The per-clip settings sent by a clip card, as job options."""
+    if not isinstance(o, dict):
+        raise HTTPException(400, "opts must be an object")
+    out: dict = {}
+    for k, neg in CLIP_TOGGLES.items():
+        if k in o:
+            out[neg] = not bool(o[k])
+    for k in CLIP_CHOICES:
+        if o.get(k):
+            if o[k] not in CHOICE[k]:
+                raise HTTPException(400, f"bad value for {k}")
+            out[k] = o[k]
+    if o.get("highlight"):
+        v = str(o["highlight"]).lstrip("#")
+        if not re.fullmatch(r"[0-9a-fA-F]{6}", v):
+            raise HTTPException(400, "highlight must be a hex colour")
+        out["highlight"] = "#" + v.lower()
+    return out
+
 
 @app.post("/api/jobs/{jid}/clips/{idx}/render")
 def rerender_clip(jid: str, idx: int, body: dict = Body(...)):
-    """Render one clip again with a new narration line (or none). Blocks ~1 minute."""
+    """Render one clip again with a new narration line (or none) and its own settings
+    (credit, captions, effects, layout...). Blocks ~1 minute."""
     job = load_job(jid)
     if job.get("status") != "done":
         raise HTTPException(409, "job is not finished")
     text = str(body.get("voiceover", "")).strip()
     if len(text) > 200 or any(ord(ch) < 32 for ch in text):
         raise HTTPException(400, "narration: one line, at most 200 characters")
+    # this clip's settings: the job's, then what was set for it before, then this request
+    over = {**(job.get("clip_opts") or {}).get(str(idx), {}),
+            **_clip_overrides(body.get("opts") or {})}
+    clip_args = build_args({**job["options"], **over}) if over else job["args"]
     voice = str(body.get("vo_voice") or "am_fenrir")
     if voice not in CHOICE["vo_voice"]:
         raise HTTPException(400, "unknown voice")
@@ -573,9 +610,10 @@ def rerender_clip(jid: str, idx: int, body: dict = Body(...)):
         _rendering.add(key)
     try:
         outdir = _job_path(jid) / job["result"]
+        vo = ["--voiceover", text] if "voiceover" in body else []
         cmd = [sys.executable, "-u", "-m", "autoclip.rerender", str(outdir), str(idx),
-               "--voiceover", text, "--vo-voice", voice, "--",
-               job["input"], "-o", str(_job_path(jid) / "out"), "--cache-dir", str(CACHE)] + job["args"]
+               *vo, "--vo-voice", voice, "--",
+               job["input"], "-o", str(_job_path(jid) / "out"), "--cache-dir", str(CACHE)] + clip_args
         r = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                            errors="replace", timeout=900, env={**os.environ, "PYTHONUNBUFFERED": "1"})
         with open(_job_path(jid) / "log.txt", "a", encoding="utf-8") as f:
@@ -584,8 +622,14 @@ def rerender_clip(jid: str, idx: int, body: dict = Body(...)):
             tail = [l for l in r.stdout.strip().splitlines() if l.strip()][-3:]
             raise HTTPException(500, "render failed: " + " | ".join(tail))
         (_job_path(jid) / f"clips_{jid}.zip").unlink(missing_ok=True)   # rebuilt on next download
+        if over:
+            with _lock:
+                j2 = load_job(jid)
+                j2.setdefault("clip_opts", {})[str(idx)] = over
+                save_job(j2)
         d = json.loads((outdir / "clips.json").read_text(encoding="utf-8"))
         c = d["clips"][idx]
+        c["clip_opts"] = over
         c["url"] = f"/files/{jid}/{c['file']}?v={int(time.time())}"
         return c
     finally:
