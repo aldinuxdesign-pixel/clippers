@@ -125,6 +125,7 @@ const ago = t => { const d=(Date.now()/1000-t); if(d<60) return "baru saja"; if(
 const STATUS = {queued:"antri", running:"proses", done:"selesai", failed:"gagal", cancelled:"batal"};
 const LAYOUTS = [["auto","Otomatis"],["split","Split facecam"],["face","Ikuti wajah"],["blur","Latar blur"],["center","Tengah"]];
 const STYLES = [["bold","Tebal"],["clean","Bersih"],["minimal","Minimal"]];
+const CONTENTS = [["stream","Stream / podcast / vlog"],["cutscene","Game cutscene / playthrough"]];
 const STEPS = ["Unduh","Transkrip","Pilih momen","Cek hak cipta","Render"];
 let timer = null, status = {};
 
@@ -141,7 +142,7 @@ async function loadStatus(){
 }
 
 /* ---------------- home: form + jobs ---------------- */
-const form = { mode:"url", file:null, layout:"auto", style:"bold" };
+const form = { mode:"url", file:null, layout:"auto", style:"bold", content:"stream" };
 
 function homeView(){
   clearInterval(timer);
@@ -154,6 +155,9 @@ function homeView(){
       <div id="src-url"><input type="text" id="url" placeholder="https://www.youtube.com/watch?v=..." style="margin-top:10px"></div>
       <div id="src-file" hidden><div class="drop" id="drop">Seret video ke sini, atau klik untuk memilih<input type="file" id="file" accept="video/*" hidden></div></div>
 
+      <label class="f">Jenis video</label>
+      <div class="seg" id="content">${CONTENTS.map(([v,n])=>`<button data-v="${v}" class="${v==="stream"?"on":""}">${n}</button>`).join("")}</div>
+      <p class="mut" id="content_note" style="margin:6px 0 0;font-size:12px">Momen dicari dari Most replayed, komentar bertimestamp, chat replay, lonjakan suara, tawa &amp; teriakan.</p>
       <div class="row">
         <div><label class="f">Bahasa video</label>
           <select id="lang"><option value="">Deteksi otomatis</option><option value="id">Indonesia</option><option value="en">Inggris</option>
@@ -192,6 +196,7 @@ function homeView(){
         <label class="tg"><input type="checkbox" id="e_vo" checked>Narasi komentar (Kokoro)</label>
         <label class="tg"><input type="checkbox" id="e_bleep" checked>Sensor kata kasar (beep)</label>
         <label class="tg"><input type="checkbox" id="e_safety" checked>Buang nudity &amp; narkoba</label>
+        <label class="tg" title="Score instrumental game boleh masuk klip (klipnya diberi tanda potensi copyright); lagu bervokal selalu dibuang."><input type="checkbox" id="e_score" checked>Izinkan musik game instrumental (ditandai)</label>
         <label class="tg"><input type="checkbox" id="e_upper" checked>Huruf kapital</label>
         <label class="tg"><input type="checkbox" id="e_captions" checked>Caption</label>
       </div>
@@ -237,8 +242,19 @@ function bindForm(){
   $("#tabs").onclick = e => { const m=e.target.dataset.m; if(!m) return; form.mode=m;
     [...$("#tabs").children].forEach(b=>b.classList.toggle("on", b.dataset.m===m));
     $("#src-url").hidden = m!=="url"; $("#src-file").hidden = m!=="file"; };
-  for (const id of ["layout","style"]) $("#"+id).onclick = e => { const v=e.target.dataset.v; if(!v) return; form[id]=v;
-    [...$("#"+id).children].forEach(b=>b.classList.toggle("on", b.dataset.v===v)); };
+  const pick = (id, v) => { form[id]=v; [...$("#"+id).children].forEach(b=>b.classList.toggle("on", b.dataset.v===v)); };
+  for (const id of ["layout","style"]) $("#"+id).onclick = e => { const v=e.target.dataset.v; if(v) pick(id, v); };
+  $("#content").onclick = e => { const v=e.target.dataset.v; if(!v) return; pick("content", v);
+    const cs = v==="cutscene";
+    // cinematic footage: whole frame on a blurred background, no streamer reactions
+    if(cs && ["auto","split","face"].includes(form.layout)) pick("layout","blur");
+    if(!cs && form.layout==="blur") pick("layout","auto");
+    $("#e_effects").checked = !cs; $("#e_effects").disabled = cs;
+    if(cs) $("#e_score").checked = true; $("#e_score").disabled = cs;
+    $("#moods").style.opacity = cs ? .4 : 1;
+    $("#content_note").textContent = cs
+      ? "Mencari twist, reveal, kematian, aksi besar & dialog ikonik: komentar bertimestamp, Most replayed, ledakan/tembakan, musik tegang/sedih, potongan cepat & adegan sinematik. Musik game boleh, lagu bervokal tidak."
+      : "Momen dicari dari Most replayed, komentar bertimestamp, chat replay, lonjakan suara, tawa & teriakan."; };
   const drop=$("#drop"), fi=$("#file");
   drop.onclick = () => fi.click();
   fi.onchange = () => setFile(fi.files[0]);
@@ -264,12 +280,13 @@ async function submit(){
   $("#err").textContent="";
   const opts = {
     lang:$("#lang").value, min_clips:+$("#min_clips").value, max_clips:+$("#max_clips").value,
+    content:form.content,
     min_len:+$("#min_len").value, max_len:+$("#max_len").value, layout:form.layout, style:form.style,
     highlight:$("#highlight").value, no_hook:!$("#e_hook").checked, no_zoom:!$("#e_zoom").checked,
     no_progress:!$("#e_progress").checked, no_hook_first:!$("#e_hookfirst").checked, no_effects:!$("#e_effects").checked, no_uppercase:!$("#e_upper").checked,
     creator:$("#creator").value.trim(), handle:$("#handle").value.trim(), stream_url:$("#stream_url").value.trim(),
     transition:$("#transition").value, no_voiceover:!$("#e_vo").checked, vo_voice:$("#vo_voice").value,
-    no_bleep:!$("#e_bleep").checked, no_safety:!$("#e_safety").checked,
+    no_bleep:!$("#e_bleep").checked, no_safety:!$("#e_safety").checked, no_score:!$("#e_score").checked,
     moods:[...document.querySelectorAll("#moods input:checked")].map(x=>x.value),
     no_captions:!$("#e_captions").checked, no_ai:!$("#use_ai").checked, ai_effort:$("#ai_effort").value, out_lang:$("#out_lang").value.trim(),
     transcriber:$("#transcriber").value, whisper_model:$("#whisper_model").value, cookies_from_browser:$("#cookies").value,
@@ -342,7 +359,7 @@ const RIGHTS_ID = {
 const reasonID = r => r.startsWith("Auto-scored") ? "Dinilai otomatis: data replay, volume, tempo bicara, kata pemicu" : r;
 
 const RULE_NAMES = {credit:"Kredit kreator: nama, @handle, link stream asli", transform:"Editing, caption & komentar sendiri",
-  music:"Tanpa musik / footage pihak ketiga", takedown:"Siap takedown kalau diminta",
+  music:"Musik & footage pihak ketiga (lagu bervokal dibuang, score game ditandai)", takedown:"Siap takedown kalau diminta",
   safety:"Aman: tanpa nudity & narkoba, kata kasar di-beep"};
 const CHK_ICON = {ok:"✅", warn:"⚠️", todo:"📝"};
 const MOOD_ID = {funny:"Lucu", sad:"Sedih", awkward:"Canggung", confused:"Bingung", shocked:"Kaget", wholesome:"Wholesome"};
@@ -382,7 +399,7 @@ function renderDone(j){
             ${(c.face_cuts||[]).length?`<span class="badge hk" title="Pindah ke wajah penuh saat overreact">FULL-FACE ×${c.face_cuts.length}</span>`:""}
             ${c.mood?`<span class="badge hk">${esc(MOOD_ID[c.mood]||c.mood).toUpperCase()}</span>`:""}
             ${(c.replay||0)>=0.3?`<span class="badge hk" title="Kekuatan puncak 'Most replayed' YouTube di klip ini">REPLAY ${Math.round(c.replay*100)}%</span>`:""}
-            ${m.checked?(m.seconds?`<span class="badge bad">MUSIK ${m.seconds} dtk</span>`:`<span class="badge ok">TANPA MUSIK</span>`):`<span class="badge">MUSIK BELUM DICEK</span>`}
+            ${m.checked?(m.seconds?`<span class="badge bad" title="Musik instrumental (mis. score game) ${m.seconds} detik. Lagu bervokal sudah dibuang, tapi ini tetap bisa kena klaim Content ID. Cek di langkah Pemeriksaan YouTube Studio sebelum publish.">⚠️ POTENSI COPYRIGHT · MUSIK ${m.seconds} dtk</span>`:`<span class="badge ok">TANPA MUSIK</span>`):`<span class="badge">MUSIK BELUM DICEK</span>`}
             ${c.bleeps?`<span class="badge">${c.bleeps} BEEP</span>`:""}
             ${st.taken_down?`<span class="badge bad">DITURUNKAN</span>`:(st.posted&&st.posted.length?`<span class="badge ok">DIPOSTING ${st.posted.length}×</span>`:"")}</div>
           <h3>${esc(c.title)}</h3>

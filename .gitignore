@@ -7,3 +7,4 @@ models/
 .tmp/
 creators.json
 tools/
+.ffmpeg/

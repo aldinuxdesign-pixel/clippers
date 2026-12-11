@@ -87,11 +87,14 @@ CHOICE = {"layout": {"auto", "split", "face", "blur", "center"}, "style": {"bold
 CHOICE["vo_voice"] = {"am_michael", "am_fenrir", "am_puck", "af_heart", "af_bella",
                       "bm_george", "bf_emma"}
 CHOICE["ai_effort"] = {"low", "medium", "high"}
+CHOICE["content"] = {"stream", "cutscene"}
+CHOICE["scan"] = {"auto", "full"}
 CHOICE["transition"] = {"fade", "fadeblack", "fadewhite", "dissolve", "smoothleft", "smoothup",
                         "zoomin", "circleopen", "radial"}
 # the creator credit is always on in the portal (house rule), so no "no_credit" here
 FLAGS = {"no_ai", "no_hook", "no_zoom", "no_progress", "no_captions", "no_uppercase",
-         "no_hook_first", "no_voiceover", "no_bleep", "no_safety", "no_effects"}
+         "no_hook_first", "no_voiceover", "no_bleep", "no_safety", "no_effects",
+         "no_score"}
 
 
 def build_args(opts: dict) -> list[str]:
@@ -157,7 +160,7 @@ def build_args(opts: dict) -> list[str]:
 # ------------------------------------------------------------------ worker
 
 STAGE_RANGE = {1: (0, 8), 2: (8, 45), 3: (45, 55), 4: (55, 57), 5: (57, 99)}
-STAGE_LABEL = {1: "Mengunduh video", 2: "Membuat transkrip", 3: "Mencari momen terbaik",
+STAGE_LABEL = {1: "Mengunduh video", 2: "Analisis suara, komentar & transkrip", 3: "Mencari momen terbaik",
                4: "Cek hak cipta", 5: "Merender klip"}
 
 

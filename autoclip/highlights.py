@@ -33,16 +33,15 @@ HYPE_WORDS = [
 
 # ------------------------------------------------------------------ signals
 
-def loudness_per_second(video, duration: float) -> np.ndarray:
-    """RMS loudness (dB) for each second of the video."""
-    sr = 8000
-    p = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-vn", "-ac", "1",
-                        "-ar", str(sr), "-f", "s16le", "-"], stdout=subprocess.PIPE)
-    a = np.frombuffer(p.stdout, dtype=np.int16).astype(np.float32) / 32768.0
-    n = int(np.ceil(len(a) / sr)) or 1
-    a = np.pad(a, (0, n * sr - len(a)))
-    rms = np.sqrt(np.mean(a.reshape(n, sr) ** 2, axis=1) + 1e-10)
-    return 20 * np.log10(rms)
+def loudness_per_second(video, duration: float, workdir=None) -> np.ndarray:
+    """RMS loudness (dB) for each second of the video (cached in workdir)."""
+    from . import music
+    if workdir is not None:
+        return music.analyse_audio(video, duration, workdir, events=False)[0]
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as tmp:
+        return music.analyse_audio(video, duration, Path(tmp), events=False)[0]
 
 
 def heat_per_second(heatmap: list, duration: float) -> np.ndarray:
@@ -108,15 +107,26 @@ def _z(x: np.ndarray) -> np.ndarray:
 
 # ------------------------------------------------------------------ windows
 
+def untranscribed(covered, a: float, b: float) -> list[tuple[float, float]]:
+    """Parts of [a, b) that were not transcribed (a long video is only scanned in
+    places). `covered` is None when the whole video was transcribed. A pause in the
+    talk is not one of these: a silent stretch of a cutscene is fine inside a clip."""
+    if covered is None:
+        return []
+    from .transcribe import _uncovered
+    return _uncovered(covered, a, b, min_len=3.0)
+
+
 def candidate_windows(sents: list[Sentence], min_len: float, max_len: float,
-                      ideal: float) -> list[tuple[int, int]]:
+                      ideal: float, covered=None) -> list[tuple[int, int]]:
     """(first_sentence, last_sentence) windows that fit the length limits."""
     out = []
     for i in range(len(sents)):
         best = None
         for j in range(i, len(sents)):
             d = sents[j].end - sents[i].start
-            if d > max_len:
+            if d > max_len or (j > i and untranscribed(covered, sents[j - 1].end,
+                                                       sents[j].start)):
                 break
             if d >= min_len and (best is None or abs(d - ideal) < abs(best[1] - ideal)):
                 best = (j, d)
@@ -139,9 +149,10 @@ def _unsafe_secs(unsafe, a: float, b: float) -> int:
 
 
 def heuristic_pick(sents, duration, loud, heat, args, music=None, unsafe=None,
-                   msig=None) -> list[Clip]:
+                   msig=None, sig=None) -> list[Clip]:
     from . import mood as mood_mod
-    wins = candidate_windows(sents, args.min_len, args.max_len, args.ideal_len)
+    wins = candidate_windows(sents, args.min_len, args.max_len, args.ideal_len,
+                             (sig or {}).get("covered"))
     n0 = len(wins)
     if music is not None:
         wins = [(i, j) for i, j in wins if _music_secs(
@@ -171,6 +182,7 @@ def heuristic_pick(sents, duration, loud, heat, args, music=None, unsafe=None,
         wins = keep
     if not wins:
         return []
+    interest = sig["interest"] if sig is not None and sig.get("components") else None
     feats = []
     for i, j in wins:
         a, b = int(sents[i].start), max(int(sents[i].start) + 1, int(np.ceil(sents[j].end)))
@@ -185,11 +197,17 @@ def heuristic_pick(sents, duration, loud, heat, args, music=None, unsafe=None,
             sum(text.count(k) for k in HYPE_WORDS) + text.count("!") + text.count("?"),
             1.0 if ("?" in first or any(k in first for k in HYPE_WORDS)) else 0.0,  # hook
             moods[(i, j)]["strength"] if moods else 0.0,           # clear emotion
+            interest[a:b].max() if interest is not None else 0.0,  # comments, chat, sounds...
+            interest[a:b].mean() if interest is not None else 0.0,
         ])
     F = np.array(feats, dtype=np.float32)
-    weights = np.array([3.0, 0.8, 0.6, 0.5, 1.0, 0.6, 3.0], dtype=np.float32)
+    weights = np.array([3.0, 0.8, 0.6, 0.5, 1.0, 0.6, 3.0, 2.5, 1.0], dtype=np.float32)
+    if getattr(args, "content", "stream") == "cutscene":
+        weights[3] = weights[4] = weights[5] = 0.2   # pace and hype words mean little here
     if not moods:
         weights[6] = 0
+    if interest is None:
+        weights[7] = weights[8] = 0
     if not heat.any():
         weights[0] = 0
     score = sum(_z(F[:, k]) * weights[k] for k in range(F.shape[1])) / weights.sum()
@@ -397,6 +415,57 @@ teaser), then add other strong moments. A clip without a peak needs a clearly gr
 - Rank clips from best to worst."""
 
 
+SYSTEM_CUTSCENE = """You are an expert short-form video editor for gaming channels. The \
+video is a game playthrough or a cutscene movie: the people speaking are the game's \
+characters, not a streamer. You find the scenes that will go viral as standalone vertical \
+clips (YouTube Shorts, TikTok, Reels).
+
+Cutscene moments that go viral:
+- a plot twist or reveal, a betrayal, a death or sacrifice, a shocking ending or cliffhanger
+- an iconic, quotable or chilling line; a villain monologue; a boss or character entrance
+- an emotional peak: a goodbye, a reunion, a breakdown, a confession
+- a spectacular action set piece: chase, shootout, explosion, crash, fight choreography
+- genuinely funny banter or an absurd moment
+A great clip opens on tension or a striking line (never mid-sentence or on a loading \
+screen), is understandable without having played the game, and ends right after the payoff.
+
+Rules:
+- Only choose genuinely strong scenes. Fewer excellent clips beat padding with weak ones.
+- Clips must not overlap. Respect the requested duration range using the line timestamps.
+- Prefer cinematic cutscenes (lines marked [CINEMATIC]) over plain gameplay; skip menus, \
+loading, tutorials, walking and filler gameplay unless something spectacular happens.
+- The game's own score is fine. Lines marked [SONG] contain a song with vocals (often a \
+licensed track): a clip must NEVER include one; start and end every clip between them.
+- Title, hook, description and hashtags in the language asked for (otherwise the \
+transcript's). Titles tease the scene without giving its outcome away; honest, no \
+misleading clickbait. Hashtags include the game's name when you can tell it.
+- hook: on-screen text of at most 8 words shown during the first seconds.
+- emphasis_words: up to 6 single words from the dialogue worth highlighting in captions.
+- score: 0-100 estimate of how well the clip would perform.
+- hook_start_line / hook_end_line: the scene's single most gripping 3-10 seconds (whole \
+lines inside the clip, NOT its first line): the twist line, the scream, the explosion. Its \
+footage plays muted under the narration at the very start, then the clip plays from its \
+first line.
+- commentary: 1-2 sentences of the clipper's own take (what makes the scene hit), in the \
+title's language. Not a summary.
+- voiceover: one short line (6-14 words, about 3 seconds) a narrator says over the muted \
+hook footage: a tease that makes people stay, without giving the payoff away. Plain spoken \
+English, no emoji, hashtags or quotes. Name the character or the game when it helps.
+- beats: always an empty list.
+- mood: the closest of the allowed values (shocked for twists and action, sad for \
+emotional scenes, funny, wholesome, awkward, confused).
+- Never pick a moment with nudity or sexual content, or with drugs; the "Unsafe" signal \
+lists seconds a detector flagged. Swearing is fine (it is beeped), but never in the title, \
+hook, description, commentary or voiceover.
+- Evidence, strongest first: viewer comments that point at a timestamp, YouTube "Most \
+replayed" peaks (only approximate on long videos: a peak covers minutes), then sudden \
+loudness, explosions/gunfire, tense or sad score and fast cutting.
+- Rank clips from best to worst."""
+
+
+def _system(args) -> str:
+    return SYSTEM_CUTSCENE if getattr(args, "content", "stream") == "cutscene" else SYSTEM
+
 # US$ per million tokens (input, output), Claude API list prices, Dec 2026
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0),
           "claude-haiku-5-5": (0.10, 0.50)}
@@ -421,7 +490,7 @@ def _ask_api(user: str, args) -> dict:
         resp = client.beta.messages.create(
             model=args.model,
             max_tokens=16000,
-            system=SYSTEM,
+            system=_system(args),
             messages=[{"role": "user", "content": user}],
             output_config={"effort": args.ai_effort,
                            "format": {"type": "json_schema", "schema": SCHEMA}},
@@ -456,7 +525,7 @@ def _ask_claude_code(user: str, args, exe: str) -> dict:
     env = claude_code_env()
     cmd = [exe, "-p", "--output-format", "json", "--model", args.model,
            "--effort", args.ai_effort, "--tools", "", "--no-session-persistence",
-           "--strict-mcp-config", "--system-prompt", SYSTEM,
+           "--strict-mcp-config", "--system-prompt", _system(args),
            "--json-schema", json.dumps(SCHEMA)]
     try:
         r = subprocess.run(cmd, input=user, capture_output=True, text=True, encoding="utf-8",
@@ -500,7 +569,8 @@ def _ask_claude(user: str, args) -> dict:
 
 
 def ai_pick(sents: list[Sentence], duration: float, loud, heat, meta: dict, args,
-            music=None, unsafe=None, msig=None, peaks=None) -> list[Clip]:
+            music=None, unsafe=None, msig=None, peaks=None, sig=None) -> list[Clip]:
+    from . import signals as sg
     bad_music, bad_unsafe = _bad_lines(sents, music, unsafe, args)
     def hot(s):
         if not heat.any():
@@ -525,9 +595,18 @@ def ai_pick(sents: list[Sentence], duration: float, loud, heat, meta: dict, args
             tags.append(f"PAUSE {gap:.0f}s")
         return "".join(f" [{t}]" for t in tags)
 
+    cutscene = getattr(args, "content", "stream") == "cutscene"
+    vocals_only = cutscene or getattr(args, "allow_score", False)
+    music_tag = " [SONG]" if vocals_only else " [MUSIC]"
+
+    def tags(s):
+        if sig is None:
+            return ""
+        return sg.line_tags(sig, int(s.start), max(int(s.start) + 1, int(np.ceil(s.end))))
+
     lines = [f"[{i}] {fmt_time(s.start)}-{fmt_time(s.end)}"
-             + (" [MUSIC]" if i in bad_music else "") + (" [UNSAFE]" if i in bad_unsafe else "")
-             + hot(s) + heard(i, s) + f" {s.text}" for i, s in enumerate(sents)]
+             + (music_tag if i in bad_music else "") + (" [UNSAFE]" if i in bad_unsafe else "")
+             + hot(s) + tags(s) + heard(i, s) + f" {s.text}" for i, s in enumerate(sents)]
     signals = []
     if peaks:
         rows = []
@@ -542,15 +621,34 @@ def ai_pick(sents: list[Sentence], duration: float, loud, heat, meta: dict, args
             "part you may use; the first minute is left out because everyone starts there). "
             "Transcript lines inside a peak are marked [HOT nn] with the same strength:\n"
             + "\n".join(rows))
-    lz = _z(loud)
-    peaks = [int(t) for t in np.argsort(-lz)[:25] if lz[t] > 1.5]
-    if peaks:
-        signals.append("Loudest moments (laughter/shouting/excitement): "
-                       + ", ".join(fmt_time(t) for t in sorted(peaks)))
+        seg = meta.get("replay_seg") or 0
+        if seg > 45:
+            signals.append(f"Note: on this video each replay bar covers {seg:.0f}s, so a peak "
+                           "only says roughly where to look; comments, chat and loudness "
+                           "pinpoint the moment inside it.")
+    if sig is not None:
+        signals += sg.describe(sig, duration)
+    else:
+        lz = _z(loud)
+        peaks = [int(t) for t in np.argsort(-lz)[:25] if lz[t] > 1.5]
+        if peaks:
+            signals.append("Loudest moments (laughter/shouting/excitement): "
+                           + ", ".join(fmt_time(t) for t in sorted(peaks)))
     if bad_music or bad_unsafe:
-        signals.append("Lines marked [MUSIC] contain copyrighted music; lines marked [UNSAFE] "
-                       "show nudity or drugs. A clip must NEVER include a marked line: start "
-                       "and end every clip between them.")
+        what = ("a song with vocals (licensed music)" if vocals_only
+                else "copyrighted music")
+        signals.append(f"Lines marked {music_tag.strip()} contain {what}; lines marked "
+                       "[UNSAFE] show nudity or drugs. A clip must NEVER include a marked "
+                       "line: start and end every clip between them.")
+    if vocals_only and not cutscene:
+        signals.append("Music rule for this video: the game's own instrumental score is "
+                       "allowed; only songs with vocals (lines marked [SONG]) are not. This "
+                       "overrides the general no-music rule.")
+    if meta.get("scanned"):
+        signals.append("This is a long video: only its most promising parts were "
+                       "transcribed, so the transcript jumps in time. Prefer clips inside "
+                       "one stretch of lines; a time gap inside a clip is either silence "
+                       "(fine in a cutscene) or a part that will be transcribed later.")
     if msig is not None:
         for key, label in (("laugh", "Laughter heard"), ("cry", "Crying or sighing heard"),
                            ("scream", "Screaming heard")):
@@ -598,6 +696,9 @@ Transcript (one line per sentence, [index] start-end text):
             hs, he = sents[hi].start, sents[hj].end
             if args.hook_min * 0.8 <= he - hs <= args.hook_max * 1.5:
                 clip.hook_start, clip.hook_end = hs, he
+        # crossing a part that was not transcribed: keep the clip, that part is
+        # transcribed afterwards (see __main__) so its captions are complete
+        clip.fill = untranscribed((sig or {}).get("covered"), clip.start, clip.end)
         if clip.duration < args.min_len * 0.6 or clip.duration > args.max_len * 1.5:
             log(f"  skipping '{clip.title}' ({clip.duration:.0f}s is outside the length range)")
             continue
@@ -661,9 +762,8 @@ def _ranges(idx) -> list[tuple[int, int]]:
 
 
 def pick_clips(source, sents: list[Sentence], args, music=None, unsafe=None,
-               msig=None) -> list[Clip]:
-    log("Measuring loudness...")
-    loud = loudness_per_second(source.video, source.duration)
+               msig=None, sig=None) -> list[Clip]:
+    loud = sig["loud"] if sig is not None else loudness_per_second(source.video, source.duration)
     n = len(loud)
     bad = np.zeros(n, bool)
     if music is not None:
@@ -705,9 +805,12 @@ def pick_clips(source, sents: list[Sentence], args, music=None, unsafe=None,
                 use_ai = False
 
     if use_ai:
+        segs = [h.get("end_time", 0) - h.get("start_time", 0) for h in source.heatmap or []]
+        scanned = (sig or {}).get("covered") is not None
         clips = ai_pick(sents, source.duration, loud, heat,
-                        {"title": source.title, "channel": source.channel}, args, music,
-                        unsafe, msig, peaks)
+                        {"title": source.title, "channel": source.channel,
+                         "replay_seg": float(np.median(segs)) if segs else 0,
+                         "scanned": scanned}, args, music, unsafe, msig, peaks, sig)
         if music is not None or unsafe is not None:   # house rules: no music, nudity, drugs
             kept = []
             for c in clips:
@@ -722,12 +825,14 @@ def pick_clips(source, sents: list[Sentence], args, music=None, unsafe=None,
                         continue
                 kept.append(c)
             clips = kept
-        if heat.any():
-            # real viewers' replays count alongside Claude's own score
+        cmt = (sig or {}).get("components", {}).get("comments")
+        if heat.any() or cmt is not None:
+            # real viewers' replays and timestamp comments count alongside Claude's score
             for c in clips:
-                c.replay = float(heat[int(c.start):max(int(c.start) + 1,
-                                                       int(np.ceil(c.end)))].max())
-                c.score = int(round(0.7 * c.score + 30 * c.replay))
+                a, b = int(c.start), max(int(c.start) + 1, int(np.ceil(c.end)))
+                c.replay = float(heat[a:b].max()) if heat.any() else 0.0
+                said = float(cmt[a:b].max()) if cmt is not None else 0.0
+                c.score = int(round(0.7 * c.score + 30 * max(c.replay, said)))
             clips.sort(key=lambda c: -c.score)
             for pk in peaks:
                 if pk["usable"] and pk["lift"] >= 0.6 and not any(
@@ -742,7 +847,8 @@ def pick_clips(source, sents: list[Sentence], args, music=None, unsafe=None,
                     c.mood_strength = m["scores"][c.mood]
     else:
         log("Scoring moments with the built-in scorer...")
-        clips = heuristic_pick(sents, source.duration, loud, heat, args, music, unsafe, msig)
+        clips = heuristic_pick(sents, source.duration, loud, heat, args, music, unsafe, msig,
+                               sig)
         for c in clips:
             if heat.any():
                 c.replay = float(heat[int(c.start):max(int(c.start) + 1, int(np.ceil(c.end)))].max())

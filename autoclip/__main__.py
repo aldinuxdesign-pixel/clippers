@@ -47,6 +47,24 @@ def parse_args(argv=None):
     g.add_argument("--threshold", type=float, default=0.35,
                    help="built-in scorer: how strong a moment must be past --min-clips (0.35)")
 
+    g = p.add_argument_group("what kind of video, and how moments are found")
+    g.add_argument("--content", choices=["stream", "cutscene"], default="stream",
+                   help="stream = a streamer/podcast/vlog (default); cutscene = a game "
+                        "playthrough or cutscene movie: looks for twists, action and big "
+                        "scenes, allows the game's own score (never songs with vocals), "
+                        "keeps the whole cinematic frame and adds no meme effects")
+    g.add_argument("--scan", choices=["auto", "full"], default="auto",
+                   help="auto: on long videos only transcribe the parts that replays, "
+                        "comments, chat and sound point at (much faster); full: everything")
+    g.add_argument("--scan-after", type=float, default=25,
+                   help="videos longer than this many minutes are scanned (25)")
+    g.add_argument("--scan-minutes", type=float, default=0,
+                   help="minutes of audio to transcribe when scanning (0 = auto)")
+    g.add_argument("--no-comments", action="store_true",
+                   help="don't read timestamp comments under the video")
+    g.add_argument("--no-chat", action="store_true",
+                   help="don't read the live chat replay of a stream VOD")
+
     g = p.add_argument_group("transcript")
     g.add_argument("--lang", help="spoken language code, e.g. id or en (auto-detect)")
     g.add_argument("--transcriber", choices=["auto", "whisper", "captions"], default="auto",
@@ -112,6 +130,12 @@ def parse_args(argv=None):
                    help="original audio level under the narration, 0-1 (0.18)")
     g.add_argument("--music-threshold", type=float, default=0.35,
                    help="music detector confidence that counts as music, 0-1 (0.35)")
+    g.add_argument("--no-score", dest="allow_score", action="store_false",
+                   help="strict: no music at all in a clip. By default instrumental music "
+                        "(a game's score) is allowed and flagged as a possible copyright "
+                        "claim; songs with vocals are never used")
+    g.add_argument("--allow-score", dest="allow_score", action="store_true",
+                   help=argparse.SUPPRESS)
     g.add_argument("--music-seconds", type=int, default=2,
                    help="a clip with this many seconds of music is not used (2)")
 
@@ -145,6 +169,13 @@ def parse_args(argv=None):
         a.min_clips = a.max_clips
     if not (a.min_len < a.ideal_len < a.max_len):
         a.ideal_len = (a.min_len + a.max_len) / 2
+    if a.content == "cutscene":
+        # cinematic footage: show the whole frame, no streamer reactions or mood gate
+        if a.layout in ("auto", "split", "face"):
+            a.layout = "blur"
+        a.no_effects = True
+        a.any_mood = True
+        a.allow_score = True
     return a
 
 
@@ -158,6 +189,14 @@ def main(argv=None) -> None:
     cache_root = Path(args.cache_dir) if args.cache_dir else out_root / ".cache"
     cache_root.mkdir(parents=True, exist_ok=True)
 
+    from . import music as music_mod, signals as sg
+    comments_job = chat_job = None
+    vid = src_mod.video_id_from_url(args.source) if src_mod.is_url(args.source) else None
+    if vid and not args.no_comments:           # read comments while the video downloads
+        (cache_root / vid).mkdir(parents=True, exist_ok=True)
+        comments_job = sg.Background("viewer comments", sg.fetch_comments, args.source,
+                                     cache_root / vid, args)
+
     log("1/5  Getting the video")
     source = src_mod.load_source(args.source, cache_root, args)
     log(f"     {source.title} ({fmt_time(source.duration)}, {source.width}x{source.height})")
@@ -165,26 +204,68 @@ def main(argv=None) -> None:
         die("this video has no audio track")
     work = cache_root / (source.video_id or slugify(source.title))
     work.mkdir(parents=True, exist_ok=True)
+    if source.live_chat and not args.no_chat and source.url:
+        chat_job = sg.Background("live chat replay", sg.fetch_live_chat, source.url, work,
+                                 source.duration, args)
 
-    log("2/5  Transcribing")
-    words, lang = transcribe.get_words(source, work, args)
+    log("2/5  Listening, reading comments and transcribing")
+    events = None
+    try:
+        loud, events = music_mod.analyse_audio(source.video, source.duration, work)
+        if events is None:
+            log("  sound detector not installed (pip install -r requirements-music.txt); "
+                "only transcript markers are checked for music, and moods use words only")
+    except Exception as e:  # never let the check silently pass: say so and use markers
+        log(f"  sound detector failed ({e}); only loudness and transcript markers are used")
+        loud, _ = music_mod.analyse_audio(source.video, source.duration, work, events=False)
+    visual = None
+    if args.content == "cutscene":
+        try:
+            visual = sg.visual_scan(source.video, source.duration, work)
+        except Exception as e:
+            log(f"  picture scan failed ({e})")
+    comments = None
+    if comments_job:
+        raw = comments_job.get(240)
+        if raw:
+            comments = sg.comment_signal(raw, source.duration)
+            log(f"  {len(raw)} comments read, {comments['n_ts']} timestamps in them")
+    chat = chat_job.get(1800) if chat_job else None
+    if chat:
+        log(f"  live chat: {int(chat['messages'].sum())} messages")
+    heat, rpeaks = highlights.replay_lift(source.heatmap, source.duration)
+    sig = sg.build(source.duration, args.content, loud=loud, events=events,
+                   replay=heat if heat.any() else None, comments=comments, chat=chat,
+                   visual=visual)
+    sig["loud"], sig["events"], sig["visual"] = loud, events, visual
+    if sig["components"]:
+        log("  signals: " + ", ".join(sig["components"]))
+
+    regions = None
+    if (args.scan == "auto" and source.duration > args.scan_after * 60
+            and args.transcriber != "captions"):
+        budget = (args.scan_minutes * 60 if args.scan_minutes else
+                  min(5400.0, max(1200.0, 2.5 * args.max_clips * args.max_len)))
+        if budget < 0.6 * source.duration:
+            regions = sg.hot_regions(sig["interest"], source.duration, budget,
+                                     pre=max(80.0, args.max_len + 10), post=max(50.0, args.max_len * 0.7))
+            log(f"  long video: transcribing {len(regions)} promising parts "
+                f"({sum(b - a for a, b in regions) / 60:.0f} of {source.duration / 60:.0f} min); "
+                "--scan full does everything")
+    words, lang = transcribe.get_words(source, work, args, regions)
+    sig["covered"] = transcribe.COVERED
     sents = transcribe.to_sentences(words)
     log(f"     {len(words)} words, {len(sents)} sentences, language: {lang}")
 
     log("3/5  Finding the best moments")
-    from . import mood as mood_mod, music as music_mod, safety
-    music, events = None, None
-    try:
-        events = music_mod.audio_events(source.video, source.duration, work)
-        if events is None:
-            log("  music detector not installed (pip install -r requirements-music.txt); "
-                "only transcript markers are checked, and moods use words only")
-        else:
-            music = events["music"]
-            log(f"  music found in {int((music >= args.music_threshold).sum())}s of "
-                f"{source.duration:.0f}s")
-    except Exception as e:  # never let the check silently pass: say so and use markers
-        log(f"  audio detector failed ({e}); only transcript markers are checked")
+    from . import mood as mood_mod, safety
+    music = None
+    if events is not None:
+        # cutscenes: the game's own score is part of the scene; songs with vocals are not
+        music = events["song"] if args.allow_score else events["music"]
+        what = "songs with vocals" if args.allow_score else "music"
+        log(f"  {what} found in {int((music >= args.music_threshold).sum())}s of "
+            f"{source.duration:.0f}s")
     if music is None:
         music = music_mod.markers_per_second(words, source.duration)
 
@@ -213,13 +294,32 @@ def main(argv=None) -> None:
         log(f"  drug talk: {int((talk > 0).sum())}s; unsafe in total: {int(unsafe.sum())}s")
     msig = mood_mod.signals(sents, words, events, source.duration) if not args.any_mood else None
 
-    clips = highlights.pick_clips(source, sents, args, music, unsafe, msig)
+    clips = highlights.pick_clips(source, sents, args, music, unsafe, msig, sig)
+    fill = [p for c in clips for p in getattr(c, "fill", [])]
+    if fill:
+        log(f"  transcribing {len(fill)} more bit(s) inside the picked clips "
+            f"({sum(b - a for a, b in fill):.0f}s)")
+        words, lang = transcribe.get_words(source, work, args, list(regions) + fill)
+        sents = transcribe.to_sentences(words)
     if not clips:
         die(f"no {args.min_len:.0f}-{args.max_len:.0f}s moments found that are free of music, "
             "nudity and drugs and have a clear mood; try --mood-min 0.25 or a wider "
             "--min-len/--max-len")
+    cm = sig.get("comments") or {}
     for c in clips:
-        c.music = music_mod.music_in(music, c.start, c.end, args.music_threshold)
+        # say what real viewers pointed at, so the pick can be trusted (or not)
+        n_cmt = sum(k["count"] for k in cm.get("clusters", [])
+                    if c.start - 5 <= k["t"] <= c.end)
+        if n_cmt:
+            c.reason = (c.reason + f" · {n_cmt} komentar penonton menunjuk momen ini").strip(" ·")
+    for c in clips:
+        # always report ALL music in the clip, so allowed game score is still flagged
+        allm = events["music"] if events is not None else music
+        c.music = music_mod.music_in(allm, c.start, c.end, args.music_threshold)
+        if events is not None:
+            c.music["vocal_seconds"] = music_mod.music_in(
+                events["song"], c.start, c.end, args.music_threshold)["seconds"]
+        c.music["score_allowed"] = bool(args.allow_score)
         if not c.mood and msig is not None:
             m = mood_mod.score(msig, c.start, c.end)
             c.mood, c.mood_strength = m["mood"], m["strength"]
@@ -228,7 +328,6 @@ def main(argv=None) -> None:
         c.description = safety.censor_text(c.description)
         c.commentary = safety.censor_text(c.commentary)
         c.voiceover = safety.strip_swears(c.voiceover)
-    loud = highlights.loudness_per_second(source.video, source.duration)
     if not args.no_effects:
         from . import beats as beats_mod
         for c in clips:

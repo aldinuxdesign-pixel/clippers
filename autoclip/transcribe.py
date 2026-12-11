@@ -5,9 +5,10 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
-from .common import Sentence, Word, log
+from .common import Sentence, Word, fmt_time, log
 
 _TS = r"(?:\d+:)?\d{1,2}:\d{2}[.,]\d{3}"
 
@@ -163,52 +164,144 @@ def models_dir() -> Path:
     return d
 
 
-def words_from_whisper(video: Path, args, device: str) -> tuple[list[Word], str, str]:
-    """Returns (words, language, model name actually used)."""
-    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")  # Windows copies instead
-    if device == "cuda":
-        _add_pip_cuda_dirs()
-    from faster_whisper import WhisperModel
-    # decode audio with ffmpeg ourselves (avoids PyAV version problems)
+def _decode(video: Path, a: float | None = None, b: float | None = None):
+    """16 kHz mono float32 audio of the whole video or of [a, b) (decoded by ffmpeg
+    ourselves: avoids PyAV version problems)."""
     import subprocess
     import numpy as np
-    pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-vn", "-ac", "1",
+    seek = [] if a is None else ["-ss", f"{a:.2f}", "-t", f"{b - a:.2f}"]
+    pcm = subprocess.run(["ffmpeg", "-v", "error"] + seek + ["-i", str(video), "-vn", "-ac", "1",
                           "-ar", "16000", "-f", "f32le", "-"], stdout=subprocess.PIPE).stdout
-    audio = np.frombuffer(pcm, dtype=np.float32)
+    return np.frombuffer(pcm, dtype=np.float32)
 
-    def run(dev: str) -> tuple[list[Word], str, str]:
-        name = resolve_model(args.whisper_model, dev)
-        log(f"Transcribing with Whisper '{name}' on the {dev.upper()} (this is the slow step"
-            f"{'' if dev == 'cuda' else '; a GPU makes it much faster'})...")
-        model = WhisperModel(name, device=dev, download_root=str(models_dir()),
-                             compute_type="float16" if dev == "cuda" else "int8")
-        lang = args.lang
-        if not lang:
-            lang, prob, _ = model.detect_language(audio)
-            log(f"  detected language: {lang} ({prob:.0%})")
-        segments, info = model.transcribe(audio, language=lang, word_timestamps=True,
-                                          vad_filter=True, beam_size=5,
-                                          initial_prompt=PUNCT_PROMPT.get(lang))
-        words: list[Word] = []
-        last = -1
-        for seg in segments:
-            for w in seg.words or []:
-                txt = w.word.strip()
-                if txt:
-                    words.append(Word(float(w.start), float(w.end), txt))
+
+def _load_model(name: str, dev: str):
+    from faster_whisper import WhisperModel
+    return WhisperModel(name, device=dev, download_root=str(models_dir()),
+                        compute_type="float16" if dev == "cuda" else "int8")
+
+
+def _words_of(model, audio, lang: str, offset: float = 0.0, progress: bool = False):
+    segments, info = model.transcribe(audio, language=lang, word_timestamps=True,
+                                      vad_filter=True, beam_size=5,
+                                      initial_prompt=PUNCT_PROMPT.get(lang))
+    words: list[Word] = []
+    last = -1
+    for seg in segments:
+        for w in seg.words or []:
+            txt = w.word.strip()
+            if txt:
+                words.append(Word(round(float(w.start) + offset, 3),
+                                  round(float(w.end) + offset, 3), txt))
+        if progress:
             pct = int(100 * seg.end / max(info.duration, 1))
             if pct // 10 != last // 10:
                 log(f"  ...{pct}%")
                 last = pct
-        return words, info.language, name
+    return words, info.language
 
+
+def _with_cpu_fallback(device: str, args, fn):
     try:
-        return run(device)
+        return fn(device)
     except RuntimeError as e:
         if device != "cuda" or not _is_cuda_error(e) or getattr(args, "device", "auto") == "cuda":
             raise
         log(f"  GPU failed ({e}). Starting again on the CPU.\n  {GPU_HELP}")
-        return run("cpu")
+        return fn("cpu")
+
+
+def _say_model(name: str, dev: str) -> None:
+    log(f"Transcribing with Whisper '{name}' on the {dev.upper()} (this is the slow step"
+        f"{'' if dev == 'cuda' else '; a GPU makes it much faster'})...")
+
+
+def words_from_whisper(video: Path, args, device: str) -> tuple[list[Word], str, str]:
+    """The whole video. Returns (words, language, model name actually used)."""
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")  # Windows copies instead
+    if device == "cuda":
+        _add_pip_cuda_dirs()
+    audio = _decode(video)
+
+    def run(dev: str) -> tuple[list[Word], str, str]:
+        name = resolve_model(args.whisper_model, dev)
+        _say_model(name, dev)
+        model = _load_model(name, dev)
+        lang = args.lang
+        if not lang:
+            lang, prob, _ = model.detect_language(audio)
+            log(f"  detected language: {lang} ({prob:.0%})")
+        words, lang = _words_of(model, audio, lang, progress=True)
+        return words, lang, name
+
+    return _with_cpu_fallback(device, args, run)
+
+
+def _uncovered(spans: list, a: float, b: float, min_len: float = 8.0) -> list[tuple[float, float]]:
+    """Parts of [a, b) not inside any of the spans."""
+    parts = [(a, b)]
+    for sa, sb in sorted(spans):
+        nxt = []
+        for pa, pb in parts:
+            if sb <= pa or sa >= pb:
+                nxt.append((pa, pb))
+                continue
+            if sa > pa:
+                nxt.append((pa, sa))
+            if sb < pb:
+                nxt.append((sb, pb))
+        parts = nxt
+    return [(pa, pb) for pa, pb in parts if pb - pa >= min_len]
+
+
+def words_from_regions(video: Path, regions: list, args, device: str,
+                       store: Path) -> tuple[list[Word], str, str]:
+    """Only the given (start, end) regions of a long video. Transcribed spans are kept
+    in `store`, so a later run only transcribes what it has not seen yet."""
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+    if device == "cuda":
+        _add_pip_cuda_dirs()
+    data = {"language": args.lang, "spans": [], "words": []}
+    if store.exists():
+        try:
+            old = json.loads(store.read_text(encoding="utf-8"))
+            if not args.lang or old.get("language") == args.lang:
+                data = old
+        except ValueError:
+            pass
+    todo = [p for a, b in regions for p in _uncovered(data["spans"], a, b)]
+    total = sum(b - a for a, b in todo)
+
+    def run(dev: str):
+        name = resolve_model(args.whisper_model, dev)
+        if not todo:
+            return name
+        _say_model(name, dev)
+        log(f"  only the {len(todo)} most promising parts: {total / 60:.0f} min of audio")
+        model = _load_model(name, dev)
+        t0, done = time.time(), 0.0
+        for k, (a, b) in enumerate(todo, 1):
+            audio = _decode(video, a, b)
+            lang = data["language"]
+            if not lang:
+                lang, prob, _ = model.detect_language(audio)
+                log(f"  detected language: {lang} ({prob:.0%})")
+            words, lang = _words_of(model, audio, lang, offset=a)
+            data["language"] = lang
+            data["words"] = [w for w in data["words"] if not a <= w["start"] < b] + \
+                [w.__dict__ for w in words]
+            data["spans"].append([a, b])
+            store.write_text(json.dumps(data))           # keep progress if stopped
+            done += b - a
+            left = (total - done) * (time.time() - t0) / max(done, 1e-6)
+            log(f"  ...{int(100 * done / max(total, 1))}% (part {k}/{len(todo)}, "
+                f"{fmt_time(a)}-{fmt_time(b)}, ~{fmt_time(left)} left)")
+        return name
+
+    name = _with_cpu_fallback(device, args, run)
+    wanted = [w for w in data["words"] if any(a <= w["start"] < b for a, b in regions)]
+    wanted.sort(key=lambda w: w["start"])
+    return [Word(**w) for w in wanted], data["language"] or (args.lang or "en"), name
 
 
 def join_split_words(words: list[Word]) -> list[Word]:
@@ -226,7 +319,15 @@ def join_split_words(words: list[Word]) -> list[Word]:
     return out
 
 
-def get_words(source, workdir: Path, args) -> tuple[list[Word], str]:
+COVERED = None   # after get_words: the (start, end) parts transcribed, None = all of it
+
+
+def get_words(source, workdir: Path, args, regions=None) -> tuple[list[Word], str]:
+    """Words of the whole video, or (Whisper only) of `regions` [(start, end), ...]
+    when a long video is scanned. A full transcript in the cache always wins.
+    Sets COVERED to what the words cover."""
+    global COVERED
+    COVERED = None
     mode = args.transcriber
     if mode == "auto":
         try:
@@ -261,6 +362,15 @@ def get_words(source, workdir: Path, args) -> tuple[list[Word], str]:
         words = words_from_captions(source.captions.read_text(encoding="utf-8", errors="replace"))
         m = re.search(r"\.([\w-]+)\.vtt$", source.captions.name)
         lang = (m.group(1).replace("-orig", "") if m else (args.lang or "en"))
+    elif regions:
+        name = resolve_model(args.whisper_model, device)
+        store = workdir / f"transcript_whisper_{name}_{lang_key}_parts.json"
+        words, lang, _ = words_from_regions(source.video, regions, args, device, store)
+        COVERED = sorted((float(a), float(b)) for a, b in regions)
+        if not words:
+            raise SystemExit("error: no speech found in the scanned parts of this video; "
+                             "try --scan full")
+        return join_split_words(words), lang
     else:
         words, lang, used = words_from_whisper(source.video, args, device)
         # a GPU failure falls back to the CPU model: file it under the model really used

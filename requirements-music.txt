@@ -1,4 +1,6 @@
-# Pendeteksi musik (aturan: tanpa musik pihak ketiga). Model PANNs CNN14
-# (~360 MB, CC BY 4.0) diunduh otomatis ke models/panns saat pertama dipakai.
+# Pendeteksi suara: musik & lagu bervokal (aturan: tanpa musik pihak ketiga), tawa,
+# teriakan, ledakan/tembakan, sorakan, dan mood musik (untuk mode cutscene).
+# Model PANNs CNN14 (~330 MB, CC BY 4.0) diunduh otomatis ke models/panns saat pertama dipakai.
+# Cukup torch: STFT/mel-nya ditulis sendiri (tanpa librosa, yang di Mac Intel harus dikompilasi).
+# Mac Intel: pip memilih torch 2.2.2 (versi terakhir untuk Intel), itu sudah cukup.
 torch
-torchlibrosa

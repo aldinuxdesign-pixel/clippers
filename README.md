@@ -4,11 +4,25 @@ Masukkan link YouTube (atau file video), lalu tool ini otomatis:
 
 1. **Mengunduh** video (yt-dlp)
 2. **Membuat transkrip per kata** (Whisper, atau caption YouTube kalau mau cepat)
-3. **Mencari momen terbaik.** Claude membaca seluruh transkrip, dibantu data
-   "Most replayed" YouTube dan titik suara paling keras, lalu memilih momen yang
-   punya hook kuat, bisa dipahami tanpa konteks, dan punya payoff. Jumlahnya
-   **menyesuaikan isi video**: target 10–15, tapi momen lemah tidak dipaksakan.
-   Tanpa API key, ada penilai bawaan sebagai cadangan.
+3. **Mencari momen terbaik.** Sinyal yang dipakai:
+   - **Most replayed** YouTube (bagian yang diputar ulang penonton)
+   - **komentar bertimestamp** ("5:12:03 💀"): menunjuk detik yang tepat, padahal
+     heatmap hanya punya 100 batang (di stream 6 jam, satu batang = 3,6 menit)
+   - **chat replay** stream VOD: lonjakan jumlah pesan dan emote tertawa/kaget
+   - **lonjakan suara lokal**: jauh lebih keras dari setengah menit di sekitarnya
+     (teriakan streamer menonjol walau game-nya memang berisik)
+   - **suara**: tawa, teriakan, kaget, ledakan/tembakan, sorakan, mood musik
+     (butuh `requirements-music.txt`)
+   - mode **cutscene**: potongan adegan cepat, gerak besar, adegan sinematik (letterbox)
+
+   Claude membaca transkrip plus semua sinyal itu, lalu memilih momen yang punya
+   hook kuat, bisa dipahami tanpa konteks, dan punya payoff. Jumlahnya
+   **menyesuaikan isi video**: momen lemah tidak dipaksakan. Tanpa Claude, ada
+   penilai bawaan yang memakai sinyal yang sama.
+
+   **Video panjang** (lebih dari 25 menit) tidak ditranskripsi seluruhnya: hanya
+   bagian yang ditunjuk sinyal-sinyal di atas (sekitar 20–90 menit audio). Stream
+   6 jam jadi selesai dalam hitungan menit, bukan jam. `--scan full` untuk semuanya.
 4. **Cek hak cipta:** lisensi video, daftar channel yang sudah memberi izin, dan
    kredit sumber otomatis (lihat bagian *Soal "anti-copyright"* di bawah)
 5. **Render klip 9:16 (1080×1920)** dalam satu kali proses ffmpeg:
@@ -28,8 +42,20 @@ Masukkan link YouTube (atau file video), lalu tool ini otomatis:
 Kalau pakai portal, cukup pasang Python dan ffmpeg lalu jalankan
 `start-portal` (lihat di bawah). Untuk terminal: butuh Python 3.10–3.13 (disarankan 3.12; di Mac: `brew install python@3.12`) dan [ffmpeg](https://ffmpeg.org/download.html) (versi yang
 mendukung libass). Di Mac, `brew install ffmpeg` versi baru **tidak** menyertakan
-libass: pasang `brew install ffmpeg-full`, yang akan dipakai otomatis walau tidak ada
-di PATH. Build lain bisa ditunjuk lewat `AUTOCLIP_FFMPEG_DIR=/folder/berisi/ffmpeg`.
+libass. Tiga pilihan, semuanya dipakai otomatis walau tidak ada di PATH:
+
+- **Mac Intel / macOS lama (disarankan, tanpa kompilasi):** ffmpeg siap pakai dari
+  conda-forge ke folder `.ffmpeg/` di proyek (±300 MB, tanpa sudo):
+  ```bash
+  mkdir -p .ffmpeg/tools && curl -sSL -o .ffmpeg/tools/micromamba \
+    https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64
+  chmod +x .ffmpeg/tools/micromamba
+  MAMBA_ROOT_PREFIX=.ffmpeg/mamba .ffmpeg/tools/micromamba create -y -p .ffmpeg/env -c conda-forge "ffmpeg=*=gpl*"
+  ```
+  (Mac Apple Silicon: ganti `osx-64` dengan `osx-arm64`.)
+- `brew install ffmpeg-full`: di macOS yang tidak lagi didukung penuh Homebrew ini
+  berarti mengompilasi ±70 paket dari source (berjam-jam).
+- Build lain: `AUTOCLIP_FFMPEG_DIR=/folder/berisi/ffmpeg`.
 
 ```bash
 pip install -r requirements.txt
@@ -97,6 +123,10 @@ python -m autoclip podcast.mp4 --layout blur --style clean
 | Opsi | Fungsi |
 |---|---|
 | `--min-clips 10 --max-clips 15` | Rentang jumlah klip |
+| `--content cutscene` | Video game playthrough / cutscene: cari twist, reveal, aksi besar, dialog ikonik; musik game boleh (lagu bervokal tidak); layar penuh di latar blur, tanpa efek meme |
+| `--scan full` | Transkripsi seluruh video panjang (default `auto`: hanya bagian panas) |
+| `--no-comments --no-chat` | Jangan baca komentar / chat replay |
+| `--no-score` | Ketat: tanpa musik sama sekali. Default: musik instrumental (score game) boleh, klipnya ditandai **potensi copyright**; lagu bervokal selalu dibuang |
 | `--min-len 20 --max-len 60 --ideal-len 35` | Durasi klip (detik) |
 | `--lang id` | Bahasa yang diucapkan (lebih cepat dan akurat daripada deteksi otomatis) |
 | `--transcriber captions` | Pakai caption YouTube (cepat) daripada Whisper (akurat) |

@@ -666,10 +666,15 @@ def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
         vf.append(f"drawbox=x=0:y=0:w=iw:h=ih:color=white@0.6:t=fill:"
                   f"enable='between(t\\,{t:.3f}\\,{t + 0.067:.3f})'")
     vf.append(f"ass={ff_path(ass_path)}:fontsdir={ff_path(FONTS_DIR)}")
-    if not args.no_progress:
-        vf.append(f"drawbox=x=0:y=ih-12:w='iw*t/{dur:.3f}':h=12:color={args.highlight}@0.9:t=fill")
-    vf.append(f"fade=t=in:st=0:d=0.25,fade=t=out:st={max(0, dur - 0.35):.3f}:d=0.35")
-    chain.append("[rf]" + ",".join(vf) + "[v]")
+    fades = f"fade=t=in:st=0:d=0.25,fade=t=out:st={max(0, dur - 0.35):.3f}:d=0.35"
+    if args.no_progress:
+        chain.append("[rf]" + ",".join(vf + [fades]) + "[v]")
+    else:
+        # progress bar: a strip sliding in from the left. (drawbox's w='iw*t/..' is not
+        # evaluated per frame, and ffmpeg 9 rejects it outright; overlay's x is.)
+        chain.append("[rf]" + ",".join(vf) + "[vb]")
+        chain.append(f"color=c={args.highlight}@0.9:s={W}x12:r={FPS},format=yuva420p[pbar]")
+        chain.append(f"[vb][pbar]overlay=x='-w+W*t/{dur:.3f}':y=H-12:shortest=1,{fades}[v]")
     af = (f"loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.15,"
           f"afade=t=out:st={max(0, dur - 0.35):.3f}:d=0.35,aresample=48000")
     chain.append(f"[{audio_in}]{af}[a]")

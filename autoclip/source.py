@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,6 +29,7 @@ class Source:
     width: int = 0
     height: int = 0
     has_audio: bool = True
+    live_chat: bool = False                        # a stream VOD with chat replay
 
 
 def is_url(s: str) -> bool:
@@ -103,17 +105,44 @@ def _download(url: str, cache_root: Path, args) -> Source:
         }
         _ydl_auth(opts, args)
         log(f"Downloading video (up to {h}p)...")
-        with yt_dlp.YoutubeDL(opts) as ydl:
+
+        def fetch(o):
+            # a dropped connection ("Broken pipe", timeouts) is common on long videos:
+            # try again, yt-dlp resumes the .part files instead of starting over
+            for attempt in range(3):
+                try:
+                    with yt_dlp.YoutubeDL(o) as ydl:
+                        return ydl.sanitize_info(ydl.extract_info(url, download=True))
+                except yt_dlp.utils.DownloadError as e:
+                    m = str(e).lower()
+                    if attempt == 2 or "subtitle" in m or any(
+                            k in m for k in ("private", "unavailable", "not a bot", "sign in",
+                                             "copyright", "removed", "members-only")):
+                        raise
+                    log(f"  download interrupted ({str(e).strip()[:100] or 'connection lost'}); "
+                        f"resuming (try {attempt + 2} of 3)...")
+                    time.sleep(5 * (attempt + 1))
+
+        try:
             try:
-                info = ydl.extract_info(url, download=True)
+                info = fetch(opts)
             except yt_dlp.utils.DownloadError as e:
-                msg = str(e)
-                hint = ""
-                if "not a bot" in msg or "Sign in" in msg:
-                    hint = ("\nYouTube wants a signed-in browser. Add "
-                            "--cookies-from-browser chrome (or firefox/edge/safari).")
-                die(msg.split("ERROR: ", 1)[-1].split(" Use --cookies")[0] + hint)
-            info = ydl.sanitize_info(info)
+                if "subtitle" not in str(e).lower():
+                    raise
+                # captions are optional (Whisper transcribes anyway): YouTube often
+                # rate-limits them (HTTP 429); get the video without them
+                log("  captions could not be downloaded (YouTube said: "
+                    f"{str(e).split('ERROR: ', 1)[-1][:80]}); going on without them")
+                info = fetch({**opts, "writesubtitles": False, "writeautomaticsub": False})
+        except yt_dlp.utils.DownloadError as e:
+            msg = str(e)
+            hint = ""
+            if "not a bot" in msg or "Sign in" in msg:
+                hint = ("\nYouTube wants a signed-in browser. Add "
+                        "--cookies-from-browser chrome (or firefox/edge/safari).")
+            why = msg.split("ERROR: ", 1)[-1].split(" Use --cookies")[0].strip()
+            die((why or "the download failed (connection lost); start the job again to "
+                 "resume it") + hint)
         info_path.write_text(json.dumps(info), encoding="utf-8")
         videos = [v for v in sorted(work.glob("video.*")) if v.suffix in (".mp4", ".mkv", ".webm")]
         if not videos:
@@ -136,4 +165,5 @@ def _download(url: str, cache_root: Path, args) -> Source:
         tags=info.get("tags") or [],
         url=info.get("webpage_url") or url, video_id=info.get("id") or vid,
         duration=float(info.get("duration") or dur), license=info.get("license") or "",
-        heatmap=info.get("heatmap") or [], captions=pick, width=w, height=h, has_audio=aud)
+        heatmap=info.get("heatmap") or [], captions=pick, width=w, height=h, has_audio=aud,
+        live_chat="live_chat" in (info.get("subtitles") or {}))

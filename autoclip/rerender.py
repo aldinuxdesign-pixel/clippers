@@ -44,7 +44,9 @@ def main(argv=None) -> None:
     cache_root = Path(args.cache_dir) if args.cache_dir else Path(args.outdir) / ".cache"
     source = src_mod.load_source(args.source, cache_root, args)
     work = cache_root / (source.video_id or "")
-    words, lang = transcribe.get_words(source, work, args)
+    # only the clip's own stretch: a scanned long video has no full transcript
+    words, lang = transcribe.get_words(source, work, args,
+                                       [(max(0.0, d["start"] - 30), d["end"] + 30)])
 
     hk = d.get("hook_first") or {}
     clip = Clip(start=d["start"], end=d["end"], title=d["title"], hook=d.get("hook", ""),
@@ -56,7 +58,7 @@ def main(argv=None) -> None:
     if not clip.voiceover.strip():
         args.no_voiceover = True
     credit = data["rights"].get("credit", "")
-    loud = highlights.loudness_per_second(source.video, source.duration)
+    loud = highlights.loudness_per_second(source.video, source.duration, work)
     facecam = None
     if args.layout in ("auto", "split"):
         from . import facecam as facecam_mod

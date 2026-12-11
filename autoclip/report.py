@@ -96,10 +96,16 @@ def compliance(clips, rights: dict, args, extra: list[dict]) -> list[dict]:
                         + (f", full-face saat overreact di {faces}/{n} klip" if faces else "")
                         + f". Komentar: {with_comment}/{n} klip"
                         + ("" if with_comment == n else " (tulis komentarmu sendiri di portal)") + "."})
+    score_ok = any(c.music.get("score_allowed") for c in clips)
     out.append({"rule": "music",
                 "status": "ok" if music_checked and not music_hits else "warn",
                 "note": ("Detektor musik: tidak ada musik di klip terpilih."
                          if music_checked and not music_hits else
+                         f"⚠️ Potensi copyright: musik instrumental (score game) di klip "
+                         f"{music_hits}. Lagu bervokal sudah dibuang, tapi score game tetap bisa "
+                         "kena Content ID publisher. Cek di langkah 'Pemeriksaan' YouTube Studio "
+                         "sebelum publish, atau pakai --no-score."
+                         if music_hits and score_ok else
                          f"Musik terdeteksi sebentar di klip {music_hits}; dengarkan dulu."
                          if music_hits else
                          "Detektor musik tidak terpasang: dengarkan setiap klip.")
@@ -115,6 +121,14 @@ def compliance(clips, rights: dict, args, extra: list[dict]) -> list[dict]:
                 "note": "Catat link tiap posting di portal supaya bisa langsung diturunkan "
                         "kalau tim kreator meminta."})
     return out
+
+
+def music_flag(c: dict) -> str:
+    m = c.get("music") or {}
+    if not m.get("seconds"):
+        return ""
+    return (f'<p class="flag">⚠️ Musik {m["seconds"]} dtk di klip ini: potensi klaim '
+            "copyright (Content ID). Cek sebelum publish.</p>")
 
 
 def write_outputs(outdir: Path, source, clips, rights: dict, extra: list[dict], args,
@@ -168,7 +182,7 @@ def write_outputs(outdir: Path, source, clips, rights: dict, extra: list[dict], 
     <div class="row"><span class="score">{c['score']}</span>
       <span class="time">{fmt_time(c['start'])}-{fmt_time(c['end'])} · {c['duration_out']:.0f}s{teaser}</span></div>
     <h2>{e(c['title'])}</h2>
-    <p class="reason">{e(c['reason'])}</p>
+    <p class="reason">{e(c['reason'])}</p>{music_flag(c)}
     <label>YouTube Shorts</label><textarea readonly rows="2">{e(p['youtube_title'])}</textarea>
     <textarea readonly rows="5">{e(p['youtube_description'])}</textarea>
     <label>TikTok</label><textarea readonly rows="5">{e(p['tiktok'])}</textarea>
@@ -200,6 +214,7 @@ video {{ width:100%; aspect-ratio:9/16; background:#000; display:block }}
 .row {{ display:flex; align-items:center; gap:10px }}
 .score {{ background:var(--acc); color:#000; font-weight:800; border-radius:6px; padding:0 8px }}
 .time, .reason {{ color:var(--mute); font-size:13px; margin:0 }}
+.flag {{ color:#ffb020; font-size:13px; margin:6px 0 0; font-weight:600 }}
 label {{ color:var(--mute); font-size:12px; margin-top:6px }}
 h2 {{ font-size:16px; margin:2px 0 }}
 textarea {{ width:100%; background:#0f1115; color:#cfd6e2; border:1px solid #2a2f3a; border-radius:8px; padding:8px; font:12px/1.4 system-ui; resize:vertical }}

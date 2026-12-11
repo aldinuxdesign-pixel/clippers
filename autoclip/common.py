@@ -26,7 +26,11 @@ def need(binary: str) -> None:
 # Captions are burned in with ffmpeg's `ass` filter (libass). Homebrew's plain
 # `ffmpeg` formula no longer includes libass; `ffmpeg-full` does, but it is
 # keg-only (not on PATH). AUTOCLIP_FFMPEG_DIR can point at any other build.
-_FFMPEG_DIRS = ["/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin",
+# .ffmpeg/env: a ready-made conda-forge build inside the project (Intel Macs, where
+# Homebrew has to compile ffmpeg-full from source for hours):
+#   micromamba create -p .ffmpeg/env -c conda-forge "ffmpeg=*=gpl*"
+_FFMPEG_DIRS = [str(Path(__file__).resolve().parent.parent / ".ffmpeg" / "env" / "bin"),
+                "/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin",
                 "/home/linuxbrew/.linuxbrew/opt/ffmpeg-full/bin"]
 _FFMPEG: dict | None = None
 
