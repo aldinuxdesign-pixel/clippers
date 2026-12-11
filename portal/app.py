@@ -79,7 +79,7 @@ def update_job(jid: str, **kw) -> dict:
 NUM = {"min_clips": (1, 30), "max_clips": (1, 30), "min_len": (5, 180),
        "max_len": (10, 300), "ideal_len": (5, 240), "words_per_line": (1, 6),
        "zoom_amount": (0, 0.4)}
-CHOICE = {"layout": {"auto", "split", "face", "blur", "center"}, "style": {"bold", "clean", "minimal"},
+CHOICE = {"layout": {"auto", "split", "face", "fill", "blur", "center"}, "style": {"bold", "clean", "minimal"},
           "transcriber": {"auto", "whisper", "captions"},
           "whisper_model": {"auto", "tiny", "base", "small", "medium", "large-v3",
                             "large-v3-turbo"},
@@ -89,6 +89,7 @@ CHOICE["vo_voice"] = {"am_michael", "am_fenrir", "am_puck", "af_heart", "af_bell
 CHOICE["ai_effort"] = {"low", "medium", "high"}
 CHOICE["content"] = {"stream", "cutscene"}
 CHOICE["scan"] = {"auto", "full"}
+CHOICE["max_height"] = {"1080", "720", "480"}
 CHOICE["transition"] = {"fade", "fadeblack", "fadewhite", "dissolve", "smoothleft", "smoothup",
                         "zoomin", "circleopen", "radial"}
 # the creator credit is always on in the portal (house rule), so no "no_credit" here

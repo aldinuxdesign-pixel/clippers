@@ -123,7 +123,7 @@ const fmt = s => { s=Math.max(0,Math.round(s)); const h=Math.floor(s/3600), m=Ma
 const ago = t => { const d=(Date.now()/1000-t); if(d<60) return "baru saja"; if(d<3600) return Math.floor(d/60)+" menit lalu";
   if(d<86400) return Math.floor(d/3600)+" jam lalu"; return new Date(t*1000).toLocaleDateString("id-ID"); };
 const STATUS = {queued:"antri", running:"proses", done:"selesai", failed:"gagal", cancelled:"batal"};
-const LAYOUTS = [["auto","Otomatis"],["split","Split facecam"],["face","Ikuti wajah"],["blur","Latar blur"],["center","Tengah"]];
+const LAYOUTS = [["auto","Otomatis"],["split","Split facecam"],["face","Ikuti wajah"],["fill","Full 9:16"],["blur","Latar blur"],["center","Tengah"]];
 const STYLES = [["bold","Tebal"],["clean","Bersih"],["minimal","Minimal"]];
 const CONTENTS = [["stream","Stream / podcast / vlog"],["cutscene","Game cutscene / playthrough"]];
 const STEPS = ["Unduh","Transkrip","Pilih momen","Cek hak cipta","Render"];
@@ -205,6 +205,7 @@ function homeView(){
         <label style="margin-top:6px">Ketelitian AI <select id="ai_effort"><option value="low">Rendah (paling murah)</option><option value="medium" selected>Sedang (disarankan)</option><option value="high">Tinggi (paling mahal)</option></select></label>
         <label class="f">Bahasa judul & hashtag</label><input type="text" id="out_lang" placeholder="sama dengan video (contoh: Indonesian)">
         <div class="row">
+          <div><label class="f">Kualitas unduhan</label><select id="max_height" title="Stream 6 jam: 1080p ±10 GB, 720p ±5,7 GB, 480p ±2 GB"><option value="1080" selected>1080p (terbaik)</option><option value="720">720p (stream panjang: unduhan ±separuh)</option><option value="480">480p (paling cepat)</option></select></div>
           <div><label class="f">Transkripsi</label><select id="transcriber"><option value="auto">Otomatis</option><option value="whisper">Whisper (akurat)</option><option value="captions">Caption YouTube (cepat)</option></select></div>
           <div><label class="f">Model Whisper</label><select id="whisper_model"><option value="auto" selected>Otomatis (GPU: large-v3-turbo, CPU: small)</option><option>tiny</option><option>base</option><option>small</option><option>medium</option><option value="large-v3-turbo">large-v3-turbo (akurat, cepat di GPU)</option><option value="large-v3">large-v3 (paling akurat, lambat)</option></select></div>
         </div>
@@ -246,14 +247,14 @@ function bindForm(){
   for (const id of ["layout","style"]) $("#"+id).onclick = e => { const v=e.target.dataset.v; if(v) pick(id, v); };
   $("#content").onclick = e => { const v=e.target.dataset.v; if(!v) return; pick("content", v);
     const cs = v==="cutscene";
-    // cinematic footage: whole frame on a blurred background, no streamer reactions
-    if(cs && ["auto","split","face"].includes(form.layout)) pick("layout","blur");
-    if(!cs && form.layout==="blur") pick("layout","auto");
+    // cinematic footage: full-screen 9:16 without the black bars, no streamer reactions
+    if(cs && ["auto","split","face"].includes(form.layout)) pick("layout","fill");
+    if(!cs && form.layout==="fill") pick("layout","auto");
     $("#e_effects").checked = !cs; $("#e_effects").disabled = cs;
     if(cs) $("#e_score").checked = true; $("#e_score").disabled = cs;
     $("#moods").style.opacity = cs ? .4 : 1;
     $("#content_note").textContent = cs
-      ? "Mencari twist, reveal, kematian, aksi besar & dialog ikonik: komentar bertimestamp, Most replayed, ledakan/tembakan, musik tegang/sedih, potongan cepat & adegan sinematik. Musik game boleh, lagu bervokal tidak."
+      ? "Mencari twist, reveal, kematian, aksi besar & dialog ikonik: komentar bertimestamp, Most replayed, ledakan/tembakan, musik tegang/sedih, potongan cepat & adegan sinematik. Tampilan full screen 9:16 (bar hitam dibuang, kamera ikut wajah/gerakan); pilih Latar blur untuk frame utuh. Musik game boleh (ditandai), lagu bervokal tidak."
       : "Momen dicari dari Most replayed, komentar bertimestamp, chat replay, lonjakan suara, tawa & teriakan."; };
   const drop=$("#drop"), fi=$("#file");
   drop.onclick = () => fi.click();
@@ -289,7 +290,7 @@ async function submit(){
     no_bleep:!$("#e_bleep").checked, no_safety:!$("#e_safety").checked, no_score:!$("#e_score").checked,
     moods:[...document.querySelectorAll("#moods input:checked")].map(x=>x.value),
     no_captions:!$("#e_captions").checked, no_ai:!$("#use_ai").checked, ai_effort:$("#ai_effort").value, out_lang:$("#out_lang").value.trim(),
-    transcriber:$("#transcriber").value, whisper_model:$("#whisper_model").value, cookies_from_browser:$("#cookies").value,
+    max_height:$("#max_height").value, transcriber:$("#transcriber").value, whisper_model:$("#whisper_model").value, cookies_from_browser:$("#cookies").value,
   };
   if(opts.min_clips>opts.max_clips){ $("#err").textContent="Jumlah minimal tidak boleh lebih dari maksimal."; return; }
   if(opts.min_len>=opts.max_len){ $("#err").textContent="Durasi minimal harus lebih kecil dari maksimal."; return; }

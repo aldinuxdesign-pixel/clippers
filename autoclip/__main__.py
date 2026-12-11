@@ -76,10 +76,12 @@ def parse_args(argv=None):
                    help="where Whisper runs; auto = GPU if its CUDA libraries work, else CPU")
 
     g = p.add_argument_group("look")
-    g.add_argument("--layout", choices=["auto", "split", "face", "blur", "center"],
+    g.add_argument("--layout", choices=["auto", "split", "face", "fill", "blur", "center"],
                    default="auto",
                    help="auto: split screen (facecam on top, game below) when the stream "
-                        "has a facecam, else follow faces, else blurred background")
+                        "has a facecam, else follow faces, else blurred background. fill: "
+                        "full-screen 9:16 without cinematic bars, following faces or "
+                        "movement (default with --content cutscene)")
     g.add_argument("--no-effects", action="store_true",
                    help="no reaction effects (meme text, zooms, shake, flash, sound effects, "
                         "full-face cuts)")
@@ -170,9 +172,10 @@ def parse_args(argv=None):
     if not (a.min_len < a.ideal_len < a.max_len):
         a.ideal_len = (a.min_len + a.max_len) / 2
     if a.content == "cutscene":
-        # cinematic footage: show the whole frame, no streamer reactions or mood gate
+        # cinematic footage: full-screen 9:16 without the black bars, no streamer
+        # reactions or mood gate (--layout blur keeps the whole frame instead)
         if a.layout in ("auto", "split", "face"):
-            a.layout = "blur"
+            a.layout = "fill"
         a.no_effects = True
         a.any_mood = True
         a.allow_score = True

@@ -17,6 +17,7 @@ from .common import Clip, Word, log, run
 
 W, H, FPS = 1080, 1920, 30
 FONTS_DIR = Path(__file__).parent / "fonts"
+FILL_BOTTOM_TRIM = 0.12     # layout fill: share of the picture's bottom left out
 
 
 # ------------------------------------------------------------------ reframe
@@ -48,6 +49,69 @@ def track_faces(video: Path, start: float, dur: float, src_w: int, src_h: int,
             out.append((i / sample_fps, (x + w / 2) / sw))
         else:
             out.append((i / sample_fps, None))
+    return out
+
+
+def active_area(video: Path, start: float, dur: float, src_w: int, src_h: int):
+    """(y, h) of the picture inside cinematic black bars, or (0, src_h)."""
+    p = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-ss", f"{start:.3f}",
+                        "-t", f"{dur:.3f}", "-i", str(video), "-an",
+                        "-vf", "fps=1,cropdetect=limit=24:round=2:reset=1", "-f", "null", "-"],
+                       stderr=subprocess.PIPE, text=True, errors="replace")
+    import re
+    found = [tuple(map(int, m.groups())) for m in
+             re.finditer(r"crop=(\d+):(\d+):(\d+):(\d+)", p.stderr)]
+    if not found:
+        return 0, src_h
+    # the bars stay put in a cutscene; a dark frame reads as all-bars, so take the
+    # tallest area seen in most frames (the median of the heights)
+    hs = sorted(f[1] for f in found)
+    h = hs[len(hs) // 2]
+    ys = sorted(f[3] for f in found if f[1] == h) or [0]
+    y = ys[len(ys) // 2]
+    if h >= src_h * 0.94 or h < src_h * 0.5:
+        return 0, src_h
+    return y, h
+
+
+def track_subject(video: Path, start: float, dur: float, src_w: int, area_y: int,
+                  area_h: int, sample_fps: float = 3.0):
+    """[(t, x_center 0..1 or None)]: the biggest face, or else where things move.
+    For full-screen 9:16 of cinematic footage, where not every shot has a face."""
+    try:
+        import cv2
+        cascade = cv2.CascadeClassifier(cv2.data.haarcascades +
+                                        "haarcascade_frontalface_default.xml")
+    except (ImportError, AttributeError):
+        cascade = None
+    sw = 480
+    sh = int(round(area_h * sw / src_w / 2) * 2)
+    p = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}",
+                        "-i", str(video), "-vf",
+                        f"crop={src_w}:{area_h}:0:{area_y},fps={sample_fps},scale={sw}:{sh},"
+                        "format=gray", "-f", "rawvideo", "-"], stdout=subprocess.PIPE)
+    frames = np.frombuffer(p.stdout, dtype=np.uint8)
+    n = len(frames) // (sw * sh)
+    frames = frames[: n * sw * sh].reshape(n, sh, sw)
+    cols = np.arange(sw, dtype=np.float32)
+    out, prev = [], None
+    for i, f in enumerate(frames):
+        x = None
+        if cascade is not None:
+            faces = cascade.detectMultiScale(f, scaleFactor=1.1, minNeighbors=5,
+                                             minSize=(max(16, sw // 25),) * 2)
+            if len(faces):
+                fx, fy, fw, fh = max(faces, key=lambda r: r[2] * r[3])
+                x = (fx + fw / 2) / sw
+        if x is None and prev is not None:
+            diff = np.abs(f.astype(np.int16) - prev.astype(np.int16))
+            # skip hard cuts (everything changes) and still shots (nothing does)
+            if 4 < diff.mean() < 60:
+                e = diff.sum(axis=0).astype(np.float32)
+                e = np.convolve(e, np.ones(31) / 31, mode="same")
+                x = float((e * cols).sum() / max(e.sum(), 1) / sw)
+        out.append((i / sample_fps, x))
+        prev = f
     return out
 
 
@@ -84,12 +148,27 @@ def camera_holds(samples, jump: float = 0.08, settle: int = 3, max_segments: int
 
 
 def reframe_filter(layout: str, src_w: int, src_h: int, holds, inp: str = "0:v",
-                   out: str = "rf") -> str:
+                   out: str = "rf", area=None) -> str:
     """Filter chain from [inp] to a 1080x1920 stream labelled [out]."""
     if src_w and src_h and src_h / src_w >= 1.7:          # already vertical
         return (f"[{inp}]scale={W}:{H}:force_original_aspect_ratio=decrease,"
                 f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[{out}]")
     cw = int(src_h * 9 / 16) // 2 * 2
+    if layout == "fill":
+        # full-screen 9:16: cut off cinematic bars, then follow the subject
+        ay, ah = area or (0, src_h)
+        # games burn their own subtitles into the bottom of the picture; a 9:16 crop
+        # would leave half-lines of them, and our captions say the same thing
+        ah = int(ah * (1 - FILL_BOTTOM_TRIM)) // 2 * 2
+        cw = int(ah * 9 / 16) // 2 * 2
+
+        def px(x):
+            return int(min(max(x * src_w - cw / 2, 0), src_w - cw))
+        expr = str(px(holds[-1][1])) if holds else str((src_w - cw) // 2)
+        for k in range(len(holds) - 2, -1, -1):
+            expr = f"if(lt(t\\,{holds[k + 1][0]:.2f})\\,{px(holds[k][1])}\\,{expr})"
+        return (f"[{inp}]crop={cw}:{ah}:'{expr}':{ay},scale={W}:{H}:flags=lanczos,"
+                f"setsar=1[{out}]")
     if layout == "face" and holds:
         def px(x):
             return int(min(max(x * src_w - cw / 2, 0), src_w - cw))
@@ -542,6 +621,16 @@ def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
             layout = "blur"
     if layout == "split" and cam is None:
         layout = "auto"
+    area = None
+    if layout == "fill" and not vertical_src:
+        area = active_area(source.video, clip.start, main_len, source.width, source.height)
+        samples = track_subject(source.video, clip.start, main_len, source.width, *area)
+        coverage = sum(1 for _, x in samples if x is not None) / max(1, len(samples))
+        holds = camera_holds(samples, jump=0.12, settle=2)
+        if area[1] < source.height:
+            log(f"    cinematic bars cut off: picture is {source.width}x{area[1]}")
+    elif layout == "fill":
+        layout = "blur"
     if layout in ("auto", "face") and not vertical_src:
         samples = track_faces(source.video, clip.start, main_len, source.width, source.height)
         coverage = sum(1 for _, x in samples if x is not None) / max(1, len(samples))
@@ -590,7 +679,7 @@ def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
         if layout == "split":
             return split_filter(source.width, source.height, cam, cam_fx, inp, label, face_win,
                                 args.highlight.lstrip("#"))
-        return reframe_filter(layout, source.width, source.height, hl, inp, label)
+        return reframe_filter(layout, source.width, source.height, hl, inp, label, area)
 
     inputs: list[str] = []
     chain: list[str] = []
