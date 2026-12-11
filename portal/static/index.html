@@ -149,7 +149,7 @@ function homeView(){
   <div class="grid2">
     <section class="card sticky">
       <h1>Buat klip baru</h1>
-      <p class="sub">Tempel link YouTube atau upload video. AI memilih 10–15 momen terbaik lalu merendernya jadi klip vertikal lengkap dengan caption.</p>
+      <p class="sub">Tempel link YouTube atau upload video. AI memilih 15–20 momen terbaik lalu merendernya jadi klip vertikal lengkap dengan caption.</p>
       <div class="tabs" id="tabs"><button data-m="url" class="on">Link YouTube</button><button data-m="file">Upload video</button></div>
       <div id="src-url"><input type="text" id="url" placeholder="https://www.youtube.com/watch?v=..." style="margin-top:10px"></div>
       <div id="src-file" hidden><div class="drop" id="drop">Seret video ke sini, atau klik untuk memilih<input type="file" id="file" accept="video/*" hidden></div></div>
@@ -173,8 +173,8 @@ function homeView(){
         </details>
       </fieldset>
       <div class="row">
-        <div><label class="f">Jumlah klip (min–maks)</label><div class="row"><input type="number" id="min_clips" value="10" min="1" max="30"><input type="number" id="max_clips" value="15" min="1" max="30"></div></div>
-        <div><label class="f">Durasi detik (min–maks)</label><div class="row"><input type="number" id="min_len" value="20" min="5" max="180"><input type="number" id="max_len" value="60" min="10" max="300"></div></div>
+        <div><label class="f">Jumlah klip (min–maks)</label><div class="row"><input type="number" id="min_clips" value="15" min="1" max="30"><input type="number" id="max_clips" value="20" min="1" max="30"></div></div>
+        <div><label class="f">Durasi detik (min–maks)</label><div class="row"><input type="number" id="min_len" value="40" min="5" max="180"><input type="number" id="max_len" value="75" min="10" max="300"></div></div>
       </div>
       <label class="f">Tata letak vertikal</label>
       <div class="seg" id="layout">${LAYOUTS.map(([v,n])=>`<button data-v="${v}" class="${v==="auto"?"on":""}">${n}</button>`).join("")}</div>
