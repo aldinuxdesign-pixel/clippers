@@ -309,6 +309,25 @@ def punch_times(words: list[Word], clip: Clip, loud: np.ndarray | None, dur: flo
 
 # ------------------------------------------------------------------ render
 
+_GRAPH_OPT: str | None = None
+
+
+def _graph_option() -> str:
+    """The option that reads a filtergraph from a file: -/filter_complex on
+    ffmpeg 7+, -filter_complex_script on older builds (e.g. Ubuntu's 6.x)."""
+    global _GRAPH_OPT
+    if _GRAPH_OPT is None:
+        try:
+            head = subprocess.run(["ffmpeg", "-hide_banner", "-version"], capture_output=True,
+                                  text=True, errors="replace").stdout.split("\n")[0]
+            m = re.search(r"version n?(\d+)\.", head)
+            new = bool(m) and int(m.group(1)) >= 7
+        except OSError:
+            new = True
+        _GRAPH_OPT = "-/filter_complex" if new else "-filter_complex_script"
+    return _GRAPH_OPT
+
+
 def ff_path(p) -> str:
     """A file path as an ffmpeg filter option value (unquoted).
     ffmpeg unescapes twice: once for the filter's option list (: ' \\ are
@@ -658,7 +677,7 @@ def render_clip(source, clip: Clip, words: list[Word], out: Path, credit: str,
     graph = out.with_suffix(".graph.txt")
     graph.write_text(";\n".join(chain), encoding="utf-8")
     cmd = (["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"] + inputs +
-           ["-/filter_complex", str(graph), "-map", "[v]", "-map", "[a]",
+           [_graph_option(), str(graph), "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", args.preset, "-crf", str(args.crf),
             "-pix_fmt", "yuv420p", "-r", str(FPS),
             "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out)])
